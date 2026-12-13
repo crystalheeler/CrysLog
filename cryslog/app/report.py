@@ -98,11 +98,16 @@ def device_block(dev, evs, st, opts, notes, trackers):
                     names.setdefault(part.split(' (')[0], 0)
                     names[part.split(' (')[0]] += 1
         if names:
-            h.append('<h4>Names looked up or contacted</h4><ul>')
+            # names with the same description (e.g. subdomains of one company) share one line
+            byd = {}
             for n, c in sorted(names.items(), key=lambda kv: -kv[1]):
-                desc = lookup.describe_domain(n, notes, trackers)
-                h.append('<li><b>%s</b> (%dx)%s</li>' % (escape(n), c, (' - ' + escape('; '.join(desc))) if desc
-                                                        else ' - <i>unknown, not in your notes or the tracker list</i>'))
+                desc = tuple(d.rstrip('.') for d in lookup.describe_domain(n, notes, trackers))
+                byd.setdefault(desc or ('', n), []).append((n, c))
+            h.append('<h4>Names looked up or contacted</h4><ul>')
+            for desc, items in byd.items():
+                who = ', '.join('<b>%s</b> (%dx)' % (escape(n), c) for n, c in items)
+                text = escape('; '.join(desc)) if desc[0] else '<i>unknown, not in your notes or the tracker list</i>'
+                h.append('<li>%s - %s</li>' % (who, text))
             h.append('</ul>')
 
         h.append('<h4>Hits</h4><table class="hits"><tr><th>Time</th><th>Other end</th><th>Port</th><th>Protocol</th><th>Name</th></tr>')

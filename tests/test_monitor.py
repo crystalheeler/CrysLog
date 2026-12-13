@@ -99,7 +99,7 @@ class MonitorTest(unittest.TestCase):
         with open(os.path.join(os.environ['SSM_DATA'], 'reports', summ[0])) as f:
             html = f.read()
         self.assertIn('tracker.example-ads.cc', html)
-        self.assertIn('Test ad network', html)
+        self.assertIn('Note: Test ad network; Example Ads: Advertising (tracker list)', html)
         self.assertIn('Example Ads: Advertising (tracker list)', html)
         self.assertIn('Guest phone', html)
         self.assertIn('randomized', html)

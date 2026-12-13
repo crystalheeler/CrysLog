@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.3
+- Reports list names that share a description (such as subdomains of one company) on one line.
+
 ## 1.1.2
 - Fix: report page port moved to 8653, because 8099 is often taken by other host-network add-ons.
 
