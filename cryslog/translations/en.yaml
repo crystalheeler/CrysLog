@@ -1,0 +1,34 @@
+configuration:
+  listen_port:
+    name: Syslog TLS port
+  allowed_senders:
+    name: Allowed senders
+    description: Sender IPs or networks. Empty accepts any sender with a trusted client certificate.
+  lan_networks:
+    name: Local networks
+    description: CIDR list. Empty means all private address ranges.
+  gateway_addresses:
+    name: Gateway addresses
+    description: Addresses of the gateway itself, never reported as the device.
+  notify_service:
+    name: Notify service
+    description: Mobile app notify service, for example mobile_app_my_phone.
+  push_threshold:
+    name: Push threshold
+  quiet_hours:
+    name: Quiet hours after a push
+  summary_hour:
+    name: Daily summary hour
+  log_retention_days:
+    name: Log retention (days)
+  report_retention_days:
+    name: Report retention (days)
+  context_minutes:
+    name: DoH/DoT context window (minutes)
+  detect_rules:
+    name: Encrypted DNS detect rules
+    description: Firewall rule ids (as logged in filterlog) with kind doh or dot and a label.
+  tracker_list:
+    name: Use tracker list
+  tracker_list_url:
+    name: Tracker list URL

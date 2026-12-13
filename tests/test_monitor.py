@@ -1,0 +1,147 @@
+"""Offline tests with made-up addresses. Run: python3 -m unittest discover -s tests"""
+import json
+import os
+import shutil
+import sys
+import tempfile
+import threading
+import time
+import unittest
+import urllib.request
+
+ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+TMP = tempfile.mkdtemp(prefix='cryslog-test-')
+os.environ.update(SSM_DATA=os.path.join(TMP, 'data'), SSM_CONFIG=os.path.join(TMP, 'config'),
+                  SSM_LOG_ROOT=os.path.join(TMP, 'logs'), SSM_PORT='18099', SSM_BIND='127.0.0.1',
+                  SSM_ALLOWED_CLIENTS='127.0.0.1', TZ='UTC')
+time.tzset()
+sys.path.insert(0, os.path.join(ROOT, 'cryslog', 'app'))
+
+import lookup  # noqa: E402
+import pdf  # noqa: E402
+import render_conf  # noqa: E402
+import report  # noqa: E402
+import server  # noqa: E402
+import watcher  # noqa: E402
+
+DAY = '2030-01-02'
+HOST = 'gw.example'
+OPTS = {'lan_networks': ['192.168.50.0/24'], 'gateway_addresses': ['192.168.50.1'], 'push_threshold': 5,
+        'quiet_hours': 6, 'summary_hour': 8, 'context_minutes': 15, 'report_retention_days': 30,
+        'detect_rules': [{'id': 'doh-rule-uuid', 'kind': 'doh', 'label': 'DoH'}], 'tracker_list': False}
+
+
+def eve(i, q='tracker.example-ads.cc', sid=2027758, sev=2):
+    return {"timestamp": "%sT06:30:%02d.000000+0000" % (DAY, i), "event_type": "alert", "src_ip": "192.168.50.30",
+            "src_port": 50000 + i, "dest_ip": "192.168.50.1", "dest_port": 53, "proto": "UDP", "app_proto": "dns",
+            "alert": {"signature_id": sid, "signature": "ET DNS Query for .cc TLD", "category": "Potentially Bad Traffic",
+                      "severity": sev, "metadata": {"confidence": ["High"]}},
+            "dns": {"queries": [{"rrname": q, "rrtype": "A"}]}}
+
+
+def write_logs():
+    d = os.path.join(os.environ['SSM_LOG_ROOT'], HOST, DAY)
+    os.makedirs(d, exist_ok=True)
+    with open(os.path.join(d, 'suricata.log'), 'w') as f:
+        f.write('%sT06:29:00+00:00 %s suricata[1]: {"event_type":"flow"}\n' % (DAY, HOST))
+        for i in range(8):
+            f.write('%sT06:30:%02d+00:00 %s suricata[1]: %s\n' % (DAY, i, HOST, json.dumps(eve(i), separators=(',', ':'))))
+    csv4 = '100,,,doh-rule-uuid,igc1,match,pass,out,4,0x0,,64,1,0,DF,6,tcp,60,192.168.50.30,203.0.113.9,40000,443,0,S'
+    with open(os.path.join(d, 'filterlog.log'), 'w') as f:
+        f.write('%sT06:35:00+00:00 %s filterlog[2]: %s\n' % (DAY, HOST, csv4))
+        f.write('%sT09:35:00+00:00 %s filterlog[2]: %s\n' % (DAY, HOST, csv4.replace('192.168.50.30', '192.168.50.31')))
+    with open(os.path.join(d, 'dhcpd.log'), 'w') as f:
+        f.write('%sT05:00:00+00:00 %s dhcpd[3]: DHCPACK on 192.168.50.30 to a2:40:05:00:00:01 (Phone) via igc1\n' % (DAY, HOST))
+
+
+class MonitorTest(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        write_logs()
+        os.makedirs(os.environ['SSM_CONFIG'], exist_ok=True)
+        lookup.load_notes()
+        with open(os.path.join(os.environ['SSM_CONFIG'], 'notes.json'), 'w') as f:
+            json.dump({'domains': {'example-ads.cc': 'Test ad network'}, 'devices': {'a2:40:05:00:00:01': 'Guest phone'}}, f)
+        os.makedirs(os.environ['SSM_DATA'], exist_ok=True)
+        with open(os.path.join(os.environ['SSM_DATA'], 'trackers.json'), 'w') as f:
+            json.dump({'domains': lookup.parse_disconnect({'categories': {'Advertising': [
+                {'Example Ads': {'https://example-ads.cc': ['example-ads.cc']}}]}})}, f)
+        cls.w = watcher.Watcher(OPTS)
+        cls.pushes = []
+        cls.w.push = lambda *a, **k: cls.pushes.append((a, k))
+        cls.w.panel_path = '/app/abc_cryslog'
+        # start every tail at byte 0 so the sample files are read
+        for name, key in (('suricata.log', 'suricata'), ('filterlog.log', 'filterlog'), ('dhcpd.log', 'dhcpd.log')):
+            for host, path in cls.w.latest_files(name).items():
+                cls.w.st['tails'][host + '|' + key] = {'file': path, 'pos': 0}
+        cls.w.st['summary_date'] = '2030-01-01'
+        cls.w.st['summary_from'] = time.mktime(time.strptime(DAY + ' 00:00', '%Y-%m-%d %H:%M'))
+        cls.w.step(now=time.mktime(time.strptime(DAY + ' 07:00', '%Y-%m-%d %H:%M')))
+
+    def test_alerts_counted_and_device_push(self):
+        self.assertEqual(self.w.st['dev']['192.168.50.30']['total'], 8)
+        titles = [p[0][0] for p in self.pushes]
+        self.assertIn('Device 192.168.50.30: 5 flagged connection attempts', titles)
+
+    def test_dhcp_and_detect(self):
+        self.assertEqual(self.w.st['leases']['192.168.50.30']['name'], 'Phone')
+        self.assertEqual(len(self.w.st['detect_events']), 2)
+
+    def test_summary_and_report(self):
+        self.w.summary(now=time.mktime(time.strptime(DAY + ' 08:01', '%Y-%m-%d %H:%M')))
+        a, k = [p for p in self.pushes if p[0][0] == 'Network security daily summary'][-1]
+        panel = k['panel']
+        self.assertIn('[Open detailed report](/app/abc_cryslog)', panel)
+        self.assertIn('Device 192.168.50.30 (Phone)', panel)
+        names = report.list_reports()
+        summ = [n for n in names if n.endswith('-summary.html')]
+        self.assertTrue(summ)
+        with open(os.path.join(os.environ['SSM_DATA'], 'reports', summ[0])) as f:
+            html = f.read()
+        self.assertIn('tracker.example-ads.cc', html)
+        self.assertIn('Test ad network', html)
+        self.assertIn('Example Ads: Advertising (tracker list)', html)
+        self.assertIn('Guest phone', html)
+        self.assertIn('randomized', html)
+        self.assertIn('Raw log lines (8,', html)
+        # DoH from the same device 5 minutes later is shown; the other device 3 hours later is not
+        self.assertIn('203.0.113.9', html)
+        self.assertNotIn('192.168.50.31', html)
+
+    def test_server_and_pdf(self):
+        if not report.list_reports():
+            self.test_summary_and_report()
+        t = threading.Thread(target=server.main, daemon=True)
+        t.start()
+        time.sleep(0.5)
+        body = urllib.request.urlopen('http://127.0.0.1:18099/').read().decode()
+        self.assertIn('Download PDF', body)
+        name = report.list_reports()[0]
+        data = urllib.request.urlopen('http://127.0.0.1:18099/pdf/%s.pdf' % name).read()
+        self.assertTrue(data.startswith(b'%PDF-1.4') and data.rstrip().endswith(b'%%EOF'))
+        with self.assertRaises(urllib.error.HTTPError):
+            urllib.request.urlopen('http://127.0.0.1:18099/r/../../etc/passwd')
+
+    def test_pdf_structure(self):
+        data = pdf.html_to_pdf('<h1>T (x)</h1>' + '<p>line</p>' * 200, 'T')
+        self.assertRegex(data, rb'/Count [2-9]')
+        xref = int(data.rsplit(b'startxref\n', 1)[1].split(b'\n')[0])
+        self.assertTrue(data[xref:].startswith(b'xref'))
+
+    def test_conf(self):
+        conf = render_conf.render({'listen_port': 6514, 'allowed_senders': ['192.168.50.1', 'fd00::1/128']})
+        self.assertIn('netmask("192.168.50.1/32") or netmask6("fd00::1/128")', conf)
+        self.assertIn('peer-verify(required-trusted)', conf)
+        self.assertIn('$(sanitize ${HOST})', conf)
+
+    def test_random_mac(self):
+        self.assertTrue(lookup.is_random_mac('a2:40:05:00:00:01'))
+        self.assertFalse(lookup.is_random_mac('00:11:22:33:44:55'))
+
+
+def tearDownModule():
+    shutil.rmtree(TMP, ignore_errors=True)
+
+
+if __name__ == '__main__':
+    unittest.main()
