@@ -1,5 +1,5 @@
 name: "CrysLog"
-version: "1.1.1"
+version: "1.1.2"
 slug: cryslog
 description: "CrysLog: TLS syslog receiver for gateways and firewalls, with Suricata alert pushes, a daily summary and detailed reports."
 url: "https://github.com/crystalheeler/CrysLog"
@@ -11,7 +11,7 @@ host_network: true
 startup: services
 boot: auto
 ingress: true
-ingress_port: 8099
+ingress_port: 8653
 panel_icon: mdi:shield-search
 panel_title: CrysLog
 homeassistant_api: true

@@ -142,6 +142,12 @@ class MonitorTest(unittest.TestCase):
             r = subprocess.run(args, capture_output=True, text=True, cwd='/')
             self.assertEqual(r.returncode, 0, name + ': ' + r.stderr)
 
+    def test_ingress_port_matches(self):
+        with open(os.path.join(ROOT, 'cryslog', 'config.yaml')) as f:
+            self.assertIn('ingress_port: 8653', f.read())
+        with open(os.path.join(ROOT, 'cryslog', 'app', 'server.py')) as f:
+            self.assertIn("'SSM_PORT', '8653'", f.read())
+
     def test_random_mac(self):
         self.assertTrue(lookup.is_random_mac('a2:40:05:00:00:01'))
         self.assertFalse(lookup.is_random_mac('00:11:22:33:44:55'))

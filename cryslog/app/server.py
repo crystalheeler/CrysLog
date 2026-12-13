@@ -15,7 +15,7 @@ import pdf
 import report
 from common import REPORTS, log
 
-PORT = int(os.environ.get('SSM_PORT', '8099'))
+PORT = int(os.environ.get('SSM_PORT', '8653'))  # must match ingress_port in config.yaml
 # With host networking the Supervisor reaches add-ons on the hassio bridge; listen only there.
 BIND = os.environ.get('SSM_BIND', '172.30.32.1')
 ALLOWED = set(os.environ.get('SSM_ALLOWED_CLIENTS', '172.30.32.2').split(','))

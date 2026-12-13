@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.2
+- Fix: report page port moved to 8653, because 8099 is often taken by other host-network add-ons.
+
 ## 1.1.1
 - Fix: the watcher and report server failed to start because isolated Python mode left the app folder off the import path.
 
