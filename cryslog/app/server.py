@@ -5,10 +5,12 @@ Only the Supervisor's ingress proxy may connect, so a Home Assistant login is al
 Pages are static, have no scripts, and send a strict Content-Security-Policy.
 """
 import os
+import sys
 import re
 from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves the script folder out
 import pdf
 import report
 from common import REPORTS, log
@@ -108,4 +110,6 @@ def main():
 
 
 if __name__ == '__main__':
+    if '--check' in sys.argv:
+        sys.exit(0)
     main()

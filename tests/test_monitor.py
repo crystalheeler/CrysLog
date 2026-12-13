@@ -134,6 +134,14 @@ class MonitorTest(unittest.TestCase):
         self.assertIn('peer-verify(required-trusted)', conf)
         self.assertIn('$(sanitize ${HOST})', conf)
 
+    def test_entry_scripts_start_isolated(self):
+        import subprocess
+        for name in ('watcher.py', 'server.py', 'render_conf.py'):
+            path = os.path.join(ROOT, 'cryslog', 'app', name)
+            args = [sys.executable, '-I', path, '--check'] if name != 'render_conf.py' else [sys.executable, '-I', '-c', 'import ast;ast.parse(open(%r).read())' % path]
+            r = subprocess.run(args, capture_output=True, text=True, cwd='/')
+            self.assertEqual(r.returncode, 0, name + ': ' + r.stderr)
+
     def test_random_mac(self):
         self.assertTrue(lookup.is_random_mac('a2:40:05:00:00:01'))
         self.assertFalse(lookup.is_random_mac('00:11:22:33:44:55'))

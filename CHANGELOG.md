@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.1.1
+- Fix: the watcher and report server failed to start because isolated Python mode left the app folder off the import path.
+
 ## 1.1.0
 - Detail reports: each alert group links to a report page (inside Home Assistant, login required) with device name, MAC (randomized MACs flagged), the domains or names involved, what the rule means, rule metadata, every hit, and the matching raw log lines from the first relevant entry.
 - Plain-English descriptions from a local notes file (`notes.json`) and a tracker list downloaded once a day over HTTPS and checked locally.

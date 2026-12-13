@@ -13,10 +13,12 @@ A summary section only appears when it has entries; nothing at all is sent on a 
 import glob
 import json
 import os
+import sys
 import re
 import time
 import urllib.request
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves the script folder out
 import lookup
 import report
 from common import LOG_ROOT, REPORTS, STATE, Net, hm, load_options, log, parse_ts, read_json, write_json
@@ -392,4 +394,6 @@ def main():
 
 
 if __name__ == '__main__':
+    if '--check' in sys.argv:
+        sys.exit(0)
     main()
