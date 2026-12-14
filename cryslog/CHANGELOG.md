@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.4
+- App icon and logo: the CrysLog diamond shield replaces the default puzzle piece.
+
 ## 1.2.3
 - At first start, alerts already in the stored logs (within `report_retention_days`) become reports, one per day, named "Found in earlier logs". No notifications are sent for them.
 
