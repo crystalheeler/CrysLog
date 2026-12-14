@@ -51,7 +51,7 @@ def write_logs():
         f.write('%sT06:35:00+00:00 %s filterlog[2]: %s\n' % (DAY, HOST, csv4))
         f.write('%sT09:35:00+00:00 %s filterlog[2]: %s\n' % (DAY, HOST, csv4.replace('192.168.50.30', '192.168.50.31')))
     with open(os.path.join(d, 'dhcpd.log'), 'w') as f:
-        f.write('%sT05:00:00+00:00 %s dhcpd[3]: DHCPACK on 192.168.50.30 to a2:40:05:00:00:01 (Phone) via igc1\n' % (DAY, HOST))
+        f.write('%sT05:00:00+00:00 %s dhcpd[3]: DHCPACK on 192.168.50.30 to aa:bb:cc:00:00:01 (Phone) via igc1\n' % (DAY, HOST))
 
 
 class MonitorTest(unittest.TestCase):
@@ -61,7 +61,7 @@ class MonitorTest(unittest.TestCase):
         os.makedirs(os.environ['SSM_CONFIG'], exist_ok=True)
         lookup.load_notes()
         with open(os.path.join(os.environ['SSM_CONFIG'], 'notes.json'), 'w') as f:
-            json.dump({'domains': {'example-ads.cc': 'Test ad network'}, 'devices': {'a2:40:05:00:00:01': 'Guest phone'}}, f)
+            json.dump({'domains': {'example-ads.cc': 'Test ad network'}, 'devices': {'aa:bb:cc:00:00:01': 'Guest phone'}}, f)
         os.makedirs(os.environ['SSM_DATA'], exist_ok=True)
         with open(os.path.join(os.environ['SSM_DATA'], 'trackers.json'), 'w') as f:
             json.dump({'domains': lookup.parse_disconnect({'categories': {'Advertising': [
@@ -115,7 +115,14 @@ class MonitorTest(unittest.TestCase):
         t.start()
         time.sleep(0.5)
         body = urllib.request.urlopen('http://127.0.0.1:18099/').read().decode()
-        self.assertIn('Download PDF', body)
+        self.assertIn('<h1>Latest</h1>', body)
+        self.assertIn('Source Device', body)
+        self.assertIn('/history', body)
+        hist = urllib.request.urlopen('http://127.0.0.1:18099/history').read().decode()
+        self.assertIn('<h1>History</h1>', hist)
+        modal = urllib.request.urlopen('http://127.0.0.1:18099/h/%s' % report.list_reports()[0]).read().decode()
+        self.assertIn('class="modal"', modal)
+        self.assertIn('Download PDF', modal)
         name = report.list_reports()[0]
         data = urllib.request.urlopen('http://127.0.0.1:18099/pdf/%s.pdf' % name).read()
         self.assertTrue(data.startswith(b'%PDF-1.4') and data.rstrip().endswith(b'%%EOF'))
@@ -149,7 +156,7 @@ class MonitorTest(unittest.TestCase):
             self.assertIn("'SSM_PORT', '8653'", f.read())
 
     def test_random_mac(self):
-        self.assertTrue(lookup.is_random_mac('a2:40:05:00:00:01'))
+        self.assertTrue(lookup.is_random_mac('aa:bb:cc:00:00:01'))
         self.assertFalse(lookup.is_random_mac('00:11:22:33:44:55'))
 
 

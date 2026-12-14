@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+- New report page design: CrysLog logo, a fixed **Latest** table (5 newest reports: date, report name, PDF) with the selected report below it.
+- **History** page lists every kept report; a report opens in a window with Download PDF and close (X).
+- Reports: "Source Device" and "Detection Data" sections; looked-up names are merged into the Hits table (no repeated data).
+- Report names describe the content, such as "Daily summary: 8 alerts from 192.168.50.30 (Phone)".
+- "Show in sidebar" is turned on at first start.
+
 ## 1.1.3
 - Reports list names that share a description (such as subdomains of one company) on one line.
 

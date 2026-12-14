@@ -6,6 +6,7 @@ which domains, which other ends, when), nearby DoH/DoT hits from the same device
 matching raw log lines starting at the first relevant entry.
 """
 import gzip
+import json
 import os
 import re
 import time
@@ -55,32 +56,59 @@ def raw_excerpt(path, off, dev, sid):
     return path, out
 
 
+def _hit_rows(ges, notes, trackers):
+    """Hits grouped by name, other end and port, so each fact appears once."""
+    groups = {}
+    for e in ges:
+        names = [p for p in (e.get('q') or '').split(', ') if p] or ['']
+        for q in names:
+            host, _, rr = q.partition(' (')
+            key = (host, str(e.get('other', '')), str(e.get('port') or ''),
+                   ' / '.join(x for x in (e.get('proto', ''), e.get('app', '')) if x))
+            g = groups.setdefault(key, {'n': 0, 'first': e['ts'], 'last': e['ts'], 'types': []})
+            g['n'] += 1
+            g['last'] = e['ts']
+            rr = rr.rstrip(')')
+            if rr and rr not in g['types']:
+                g['types'].append(rr)
+    rows = []
+    for (host, other, port, proto), g in groups.items():
+        desc = '; '.join(d.rstrip('.') for d in lookup.describe_domain(host, notes, trackers)) if host else ''
+        rows.append({'host': host, 'types': ', '.join(g['types']), 'desc': desc, 'other': other, 'port': port,
+                     'proto': proto, 'n': g['n'], 'first': g['first'], 'last': g['last']})
+    rows.sort(key=lambda r: (r['desc'] == '', r['desc'], r['host'], r['first']))
+    return rows
+
+
+def _when(a, b):
+    return _t(a) if int(a) == int(b) else '%s to %s' % (_t(a), time.strftime('%H:%M:%S', time.localtime(b)))
+
+
 def device_block(dev, evs, st, opts, notes, trackers):
     h = []
     lease = st.get('leases', {}).get(dev, {})
     mac = lease.get('mac', '')
     label = notes.get('devices', {}).get(mac) if mac else None
     name = lease.get('name') or ''
-    title = dev + (' - ' + name if name else '') + (' - ' + label if label else '')
-    h.append('<section id="dev-%s"><h2>Device %s</h2>' % (escape(dev), escape(title)))
+    h.append('<section id="dev-%s"><h2>Source Device</h2>' % escape(dev))
     h.append('<table class="kv">')
     h.append('<tr><th>Address</th><td>%s</td></tr>' % escape(dev))
+    if label:
+        h.append('<tr><th>Your note</th><td>%s</td></tr>' % escape(label))
     h.append('<tr><th>DHCP name</th><td>%s</td></tr>' % escape(name or 'not seen in DHCP logs'))
     if mac:
         h.append('<tr><th>MAC</th><td>%s%s</td></tr>' % (escape(mac), ' <span class="tag">randomized / private address, '
                  'likely a phone, tablet or laptop; may be a guest</span>' if lookup.is_random_mac(mac) else ''))
         h.append('<tr><th>Lease seen</th><td>%s to %s</td></tr>' % (_t(lease.get('first', 0)), _t(lease.get('last', 0))))
-    if label:
-        h.append('<tr><th>Your note</th><td>%s</td></tr>' % escape(label))
-    h.append('<tr><th>Alerts</th><td>%d, %s to %s</td></tr></table>' % (len(evs), _t(evs[0]['ts']), _t(evs[-1]['ts'])))
+    h.append('<tr><th>Alerts</th><td>%d</td></tr></table>' % len(evs))
 
     groups = {}
     for e in evs:
         groups.setdefault(e['sid'], []).append(e)
     for sid, ges in sorted(groups.items(), key=lambda kv: -len(kv[1])):
         g0 = ges[0]
-        h.append('<h3>%dx %s</h3>' % (len(ges), escape(g0['sig'])))
-        h.append('<table class="kv">')
+        h.append('<h2>Detection Data</h2><table class="kv">')
+        h.append('<tr><th>Signature</th><td><b>%s</b> (%d hit%s)</td></tr>' % (escape(g0['sig']), len(ges), '' if len(ges) == 1 else 's'))
         h.append('<tr><th>Rule</th><td>sid %s, severity %s%s</td></tr>' % (
             escape(sid), escape(str(g0.get('sev'))), (', category ' + escape(g0['cat'])) if g0.get('cat') else ''))
         for text in lookup.explain_signature(g0['sig'], sid, notes):
@@ -88,36 +116,44 @@ def device_block(dev, evs, st, opts, notes, trackers):
         meta = g0.get('meta') or {}
         for k in ('signature_severity', 'confidence', 'attack_target', 'malware_family', 'former_category', 'created_at', 'updated_at'):
             if meta.get(k):
-                h.append('<tr><th>%s</th><td>%s</td></tr>' % (escape(k.replace('_', ' ')), escape(', '.join(map(str, meta[k])))))
-        h.append('<tr><th>When</th><td>%s to %s</td></tr></table>' % (_t(ges[0]['ts']), _t(ges[-1]['ts'])))
+                h.append('<tr><th>%s</th><td>%s</td></tr>' % (escape(k.replace('_', ' ').capitalize()), escape(', '.join(map(str, meta[k])))))
+        h.append('<tr><th>When</th><td>%s</td></tr></table>' % _when(ges[0]['ts'], ges[-1]['ts']))
 
-        names = {}
-        for e in ges:
-            for part in (e.get('q') or '').split(', '):
-                if part:
-                    names.setdefault(part.split(' (')[0], 0)
-                    names[part.split(' (')[0]] += 1
-        if names:
-            # names with the same description (e.g. subdomains of one company) share one line
-            byd = {}
-            for n, c in sorted(names.items(), key=lambda kv: -kv[1]):
-                desc = tuple(d.rstrip('.') for d in lookup.describe_domain(n, notes, trackers))
-                byd.setdefault(desc or ('', n), []).append((n, c))
-            h.append('<h4>Names looked up or contacted</h4><ul>')
-            for desc, items in byd.items():
-                who = ', '.join('<b>%s</b> (%dx)' % (escape(n), c) for n, c in items)
-                text = escape('; '.join(desc)) if desc[0] else '<i>unknown, not in your notes or the tracker list</i>'
-                h.append('<li>%s - %s</li>' % (who, text))
-            h.append('</ul>')
-
-        h.append('<h4>Hits</h4><table class="hits"><tr><th>Time</th><th>Other end</th><th>Port</th><th>Protocol</th><th>Name</th></tr>')
-        for e in ges[:HITS_PER_GROUP]:
-            h.append('<tr><td>%s</td><td>%s</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
-                _t(e['ts']), escape(str(e.get('other', ''))), escape(str(e.get('port') or '')),
-                escape(' / '.join(x for x in (e.get('proto', ''), e.get('app', '')) if x)), escape(e.get('q') or '')))
+        rows = _hit_rows(ges, notes, trackers)
+        shown = rows[:HITS_PER_GROUP]
+        same = {k: len({r[k] for r in shown}) == 1 for k in ('other', 'port', 'proto')}
+        day = len({time.strftime('%Y%m%d', time.localtime(r['first'])) for r in shown}) == 1
+        cols = [('Name', None), ('What it is', None), ('Count', None), ('Time' if day else 'When', None)]
+        cols += [(t, k) for t, k in (('Other end', 'other'), ('Port', 'port'), ('Protocol', 'proto')) if not same[k]]
+        common = ', '.join(x for x in (
+            ('to ' + shown[0]['other']) if same['other'] and shown[0]['other'] else '',
+            ('port ' + shown[0]['port']) if same['port'] and shown[0]['port'] else '',
+            shown[0]['proto'] if same['proto'] and shown[0]['proto'] else '') if x)
+        h.append('<h3>Hits</h3>')
+        if common or day:
+            h.append('<p class="muted">All hits%s%s.</p>' % ((' ' + escape(common)) if common else '',
+                     (' on ' + time.strftime('%a %Y-%m-%d', time.localtime(shown[0]['first']))) if day else ''))
+        h.append('<table class="hits"><tr>%s</tr>' % ''.join('<th>%s</th>' % t for t, k in cols))
+        fmt = (lambda a, b: time.strftime('%H:%M:%S', time.localtime(a)) + (
+            '' if int(a) == int(b) else time.strftime(' to %H:%M:%S', time.localtime(b)))) if day else _when
+        i = 0
+        while i < len(shown):
+            j = i
+            while j + 1 < len(shown) and shown[j + 1]['desc'] == shown[i]['desc'] and shown[i]['desc']:
+                j += 1
+            for k in range(i, j + 1):
+                r = shown[k]
+                cells = ['<td>%s%s</td>' % (escape(r['host']), (' <span class="muted">(%s)</span>' % escape(r['types'])) if r['types'] else '')]
+                if k == i:
+                    text = escape(r['desc']) if r['desc'] else '<i>unknown, not in your notes or the tracker list</i>'
+                    cells.append('<td rowspan="%d">%s</td>' % (j - i + 1, text))
+                cells.append('<td>%d</td><td>%s</td>' % (r['n'], fmt(r['first'], r['last'])))
+                cells += ['<td>%s</td>' % escape(r[key]) for t, key in cols[4:]]
+                h.append('<tr>%s</tr>' % ''.join(cells))
+            i = j + 1
         h.append('</table>')
-        if len(ges) > HITS_PER_GROUP:
-            h.append('<p class="muted">%d more hits not shown.</p>' % (len(ges) - HITS_PER_GROUP))
+        if len(rows) > HITS_PER_GROUP:
+            h.append('<p class="muted">%d more rows not shown.</p>' % (len(rows) - HITS_PER_GROUP))
 
         path, raw = raw_excerpt(g0['file'], g0['off'], dev, sid)
         h.append('<details><summary>Raw log lines (%d, from the first relevant entry in %s)</summary><pre>%s</pre></details>' % (
@@ -136,6 +172,18 @@ def device_block(dev, evs, st, opts, notes, trackers):
     return '\n'.join(h)
 
 
+def label_for(kind, evs, st):
+    devs = sorted({e['dev'] for e in evs})
+    n = len(evs)
+    what = '%d alert%s' % (n, '' if n == 1 else 's')
+    if len(devs) == 1:
+        nm = st.get('leases', {}).get(devs[0], {}).get('name')
+        who = devs[0] + (' (%s)' % nm if nm else '')
+    else:
+        who = '%d devices' % len(devs)
+    return ('Daily summary' if kind == 'summary' else 'Device alert') + ': %s from %s' % (what, who)
+
+
 def render(title, evs, st, opts, now):
     notes = lookup.load_notes()
     trackers = lookup.load_trackers()
@@ -143,15 +191,12 @@ def render(title, evs, st, opts, now):
     devs = {}
     for e in evs:
         devs.setdefault(e['dev'], []).append(e)
-    h = ['<h1>%s</h1>' % escape(title),
-         '<p class="muted">Generated %s. %d alert(s) from %d device(s). Tracker list: %s.</p>' % (
-             _t(now), len(evs), len(devs), '%d domains, Disconnect tracking protection list, CC BY-NC-SA 4.0' % len(trackers)
-             if trackers else 'not loaded')]
-    if len(devs) > 1:
-        h.append('<ul>' + ''.join('<li><a href="#dev-%s">%s</a> (%d)</li>' % (escape(d), escape(d), len(v))
-                                  for d, v in sorted(devs.items(), key=lambda kv: -len(kv[1]))) + '</ul>')
+    h = []
     for d, v in sorted(devs.items(), key=lambda kv: -len(kv[1])):
         h.append(device_block(d, v, st, opts, notes, trackers))
+    h.append('<p class="muted foot">%s. Generated %s. Tracker list: %s.</p>' % (
+        escape(title), _t(now), '%d domains, Disconnect tracking protection list, CC BY-NC-SA 4.0' % len(trackers)
+        if trackers else 'not loaded'))
     return '\n'.join(h)
 
 
@@ -162,7 +207,19 @@ def save(kind, title, evs, st, opts, now):
     with open(tmp, 'w') as f:
         f.write(render(title, evs, st, opts, now))
     os.replace(tmp, os.path.join(REPORTS, name))
+    meta = {'label': label_for('summary' if kind == 'summary' else 'device', evs, st), 'ts': now,
+            'alerts': len(evs), 'devices': sorted({e['dev'] for e in evs})}
+    with open(os.path.join(REPORTS, name[:-5] + '.json'), 'w') as f:
+        json.dump(meta, f)
     return name
+
+
+def meta(name):
+    try:
+        with open(os.path.join(REPORTS, name[:-5] + '.json')) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return {}
 
 
 def list_reports():
@@ -179,5 +236,7 @@ def prune(days, now):
         try:
             if os.path.getmtime(p) < cutoff:
                 os.remove(p)
+                if os.path.exists(p[:-5] + '.json'):
+                    os.remove(p[:-5] + '.json')
         except OSError:
             pass

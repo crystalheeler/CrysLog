@@ -360,6 +360,24 @@ def query_of(ev):
     return ''
 
 
+def first_start_sidebar(info):
+    """Shows the report page in the sidebar once, on first start. Later choices by the user are kept."""
+    marker = os.path.join(os.path.dirname(STATE), 'sidebar_initialized')
+    if os.path.exists(marker):
+        return
+    if not info.get('ingress_panel'):
+        try:
+            call(SUPERVISOR, '/addons/self/options', {'ingress_panel': True}, method='POST')
+            log('first start: turned on "Show in sidebar"')
+        except Exception as e:
+            log('first start: could not turn on "Show in sidebar": %s' % e)
+    try:
+        with open(marker, 'w') as f:
+            f.write(str(int(time.time())))
+    except OSError:
+        pass
+
+
 def main():
     opts = load_options()
     w = Watcher(opts)
@@ -371,6 +389,7 @@ def main():
     try:
         info = call(SUPERVISOR, '/addons/self/info')['data']
         w.panel_path = '/app/' + info['slug']
+        first_start_sidebar(info)
     except Exception as e:
         log('add-on info lookup failed, reports will not be linked: %s' % e)
     os.makedirs(REPORTS, exist_ok=True)
