@@ -104,7 +104,11 @@ class MonitorTest(unittest.TestCase):
         self.assertIn('Example Ads: Advertising (tracker list)', html)
         self.assertIn('Guest phone', html)
         self.assertIn('randomized', html)
-        self.assertIn('Raw log lines (8,', html)
+        self.assertIn('<h2>Raw Logs</h2>', html)
+        self.assertIn('8 lines, one per alert above,', html)
+        # only one raw line per alert: later alerts from the same device are not pulled in
+        e0 = self.w.st['events'][0]
+        self.assertEqual(len(report.raw_excerpt(e0['file'], e0['off'], e0['dev'], e0['sid'], 3)[1]), 3)
         # DoH from the same device 5 minutes later is shown; the other device 3 hours later is not
         self.assertIn('203.0.113.9', html)
         self.assertNotIn('192.168.50.31', html)

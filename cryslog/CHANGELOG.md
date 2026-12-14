@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.2
+- Raw log lines are their own **Raw Logs** section.
+- Fix: raw log lines could include alerts from the same device that came after the report was made; now one line per alert in the report.
+
 ## 1.2.1
 - Reports are saved as data and rendered when opened, so every report (and its PDF) always uses the current layout and descriptions.
 - Reports saved as finished pages by older versions are converted at start when their alerts are still known (3 days).

@@ -31,8 +31,12 @@ def safe_name(kind, now):
     return time.strftime('%Y%m%d-%H%M%S', time.localtime(now)) + '-' + kind + '.html'
 
 
-def raw_excerpt(path, off, dev, sid):
-    """Raw lines for this device and rule, starting at the first relevant entry."""
+def raw_excerpt(path, off, dev, sid, limit=RAW_LINES):
+    """Raw lines for this device and rule, starting at the first relevant entry.
+
+    Only the first `limit` matching lines are taken (one per alert in the report), so alerts
+    that came after the report was made are not included."""
+    limit = max(1, min(limit, RAW_LINES))
     needle_sid = '"signature_id":%s,' % sid
     needle_dev = '"%s"' % dev
     out = []
@@ -51,7 +55,7 @@ def raw_excerpt(path, off, dev, sid):
             line = raw.decode('utf-8', 'replace')
             if needle_sid in line and needle_dev in line:
                 out.append(line[:2000])
-                if len(out) >= RAW_LINES:
+                if len(out) >= limit:
                     break
         return p, out
     return path, out
@@ -159,9 +163,15 @@ def device_block(dev, evs, st, opts, notes, trackers, raws=None):
         if raws is not None and '%s|%s' % (dev, sid) in raws:
             path, raw = raws['%s|%s' % (dev, sid)]
         else:
-            path, raw = raw_excerpt(g0['file'], g0['off'], dev, sid)
-        h.append('<details><summary>Raw log lines (%d, from the first relevant entry in %s)</summary><pre>%s</pre></details>' % (
-            len(raw), escape(path), escape('\n'.join(raw)) or 'The log file is no longer available.'))
+            path, raw = raw_excerpt(g0['file'], g0['off'], dev, sid, len(ges))
+        raw = raw[:len(ges)]
+        h.append('<h2>Raw Logs</h2>')
+        h.append('<p class="muted">%d line%s, one per alert above%s, from the first relevant entry in %s.</p>' % (
+            len(raw), '' if len(raw) == 1 else 's', '' if len(raw) == len(ges) else
+            ' (%d of %d still in the log)' % (len(raw), len(ges)) if len(ges) <= RAW_LINES else ' (first %d)' % RAW_LINES,
+            escape(path)))
+        h.append('<details><summary>Show raw log lines</summary><pre>%s</pre></details>' % (
+            escape('\n'.join(raw)) or 'The log file is no longer available.'))
 
     ctx = int(opts.get('context_minutes', 15)) * 60
     lo, hi = evs[0]['ts'] - ctx, evs[-1]['ts'] + ctx
@@ -197,7 +207,8 @@ def snapshot(kind, title, evs, st, opts, now):
     for e in evs:
         key = '%s|%s' % (e['dev'], e['sid'])
         if key not in raws:
-            raws[key] = list(raw_excerpt(e['file'], e['off'], e['dev'], e['sid']))
+            n = sum(1 for x in evs if x['dev'] == e['dev'] and x['sid'] == e['sid'])
+            raws[key] = list(raw_excerpt(e['file'], e['off'], e['dev'], e['sid'], n))
     detect = []
     if evs:
         lo, hi = evs[0]['ts'] - ctx, evs[-1]['ts'] + ctx
