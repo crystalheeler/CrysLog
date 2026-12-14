@@ -1,4 +1,5 @@
 """Offline tests with made-up addresses. Run: python3 -m unittest discover -s tests"""
+import gzip
 import json
 import os
 import shutil
@@ -112,6 +113,35 @@ class MonitorTest(unittest.TestCase):
         # DoH from the same device 5 minutes later is shown; the other device 3 hours later is not
         self.assertIn('203.0.113.9', html)
         self.assertNotIn('192.168.50.31', html)
+
+    def test_earlier_logs_become_reports(self):
+        prev = '2030-01-01'
+        d = os.path.join(os.environ['SSM_LOG_ROOT'], HOST, prev)
+        os.makedirs(d, exist_ok=True)
+        with gzip.open(os.path.join(d, 'suricata.log.gz'), 'wt') as f:
+            f.write('%sT10:00:00+00:00 %s suricata[1]: {"event_type":"flow"}\n' % (prev, HOST))
+            for i in range(3):
+                e = eve(i, q='old%d.example-ads.cc' % i)
+                e['timestamp'] = '%sT10:00:%02d.000000+0000' % (prev, i)
+                e['src_ip'] = '192.168.50.40'
+                f.write('%sT10:00:%02d+00:00 %s suricata[1]: %s\n' % (prev, i, HOST, json.dumps(e, separators=(',', ':'))))
+        with open(os.path.join(d, 'dhcpd.log'), 'w') as f:
+            f.write('%sT09:00:00+00:00 %s dhcpd[3]: DHCPACK on 192.168.50.40 to aa:bb:cc:00:00:40 (Tablet) via igc1\n' % (prev, HOST))
+        pushes = len(self.pushes)
+        leases = json.dumps(self.w.st['leases'], sort_keys=True)
+        written = self.w.backfill(now=time.mktime(time.strptime(DAY + ' 07:30', '%Y-%m-%d %H:%M')))
+        self.assertEqual(len(written), 1)
+        m = report.meta(written[0])
+        self.assertEqual(m['label'], 'Found in earlier logs: 3 alerts from 192.168.50.40 (Tablet)')
+        html = report.body(written[0])
+        self.assertIn('old2.example-ads.cc', html)
+        self.assertIn('3 lines, one per alert above', html)  # raw lines found again in the .gz file
+        self.assertNotIn('tracker.example-ads.cc', html)  # alerts CrysLog already read are not repeated
+        self.assertEqual(len(self.pushes), pushes)  # no notifications for old alerts
+        self.assertEqual(json.dumps(self.w.st['leases'], sort_keys=True), leases)  # current leases untouched
+        self.assertEqual(self.w.backfill(), [])  # only once
+        os.remove(os.path.join(os.environ['SSM_DATA'], 'reports', written[0][:-5] + '.json'))
+        shutil.rmtree(d)
 
     def test_old_html_report_is_converted(self):
         rdir = os.path.join(os.environ['SSM_DATA'], 'reports')

@@ -1,5 +1,8 @@
 # Changelog
 
+## 1.2.3
+- At first start, alerts already in the stored logs (within `report_retention_days`) become reports, one per day, named "Found in earlier logs". No notifications are sent for them.
+
 ## 1.2.2
 - Raw log lines are their own **Raw Logs** section.
 - Fix: raw log lines could include alerts from the same device that came after the report was made; now one line per alert in the report.

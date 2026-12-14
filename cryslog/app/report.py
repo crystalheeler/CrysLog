@@ -195,7 +195,8 @@ def label_for(kind, evs, st):
         who = devs[0] + (' (%s)' % nm if nm else '')
     else:
         who = '%d devices' % len(devs)
-    return ('Daily summary' if kind == 'summary' else 'Device alert') + ': %s from %s' % (what, who)
+    head = {'summary': 'Daily summary', 'earlier': 'Found in earlier logs'}.get(kind, 'Device alert')
+    return head + ': %s from %s' % (what, who)
 
 
 def snapshot(kind, title, evs, st, opts, now):
@@ -250,7 +251,7 @@ def _write_json(path, obj):
 def save(kind, title, evs, st, opts, now):
     os.makedirs(REPORTS, exist_ok=True)
     name = safe_name(kind, now)
-    meta = {'label': label_for('summary' if kind == 'summary' else 'device', evs, st), 'ts': now,
+    meta = {'label': label_for(kind if kind in ('summary', 'earlier') else 'device', evs, st), 'ts': now,
             'alerts': len(evs), 'devices': sorted({e['dev'] for e in evs}),
             'data': snapshot(kind, title, evs, st, opts, now)}
     _write_json(os.path.join(REPORTS, name[:-5] + '.json'), meta)

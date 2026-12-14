@@ -49,6 +49,9 @@ the sidebar, or tap a notification or the summary's report link.
 - **History** (top right) lists every report kept (`report_retention_days`). Click one to open it in a window with a
   Download PDF link and an X to close it.
 
+On first start CrysLog also reads the logs already stored in `/share/syslog` and writes a report for each earlier day
+with alerts ("Found in earlier logs"), without sending notifications.
+
 Home Assistant cannot link straight to one report inside an add-on page, so every link opens the newest report.
 
 ## Notes file

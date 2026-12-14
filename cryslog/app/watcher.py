@@ -11,6 +11,7 @@
 A summary section only appears when it has entries; nothing at all is sent on a quiet day.
 """
 import glob
+import gzip
 import json
 import os
 import sys
@@ -155,18 +156,24 @@ class Watcher:
             return
         self.handle_alert(ev, path, off, now or time.time())
 
-    def handle_alert(self, ev, path, off, now):
+    def alert_record(self, ev, path, off, now):
         dev, other = self.net.device_side(ev.get('src_ip', ''), ev.get('dest_ip', ''))
         if not dev:
-            return
+            return None
         a = ev.get('alert', {})
-        sig = a.get('signature', 'unknown signature')
-        sid = str(a.get('signature_id', '0'))
-        ts = parse_ts(ev.get('timestamp')) or now
-        rec = {'ts': ts, 'dev': dev, 'other': other, 'sid': sid, 'sig': sig, 'sev': a.get('severity'),
-               'cat': a.get('category', ''), 'proto': ev.get('proto', ''), 'app': ev.get('app_proto', ''),
-               'port': ev.get('dest_port') if dev == ev.get('src_ip') else ev.get('src_port'),
-               'q': query_of(ev), 'meta': a.get('metadata') or {}, 'file': path, 'off': off}
+        return {'ts': parse_ts(ev.get('timestamp')) or now, 'dev': dev, 'other': other,
+                'sid': str(a.get('signature_id', '0')), 'sig': a.get('signature', 'unknown signature'),
+                'sev': a.get('severity'), 'cat': a.get('category', ''), 'proto': ev.get('proto', ''),
+                'app': ev.get('app_proto', ''),
+                'port': ev.get('dest_port') if dev == ev.get('src_ip') else ev.get('src_port'),
+                'q': query_of(ev), 'meta': a.get('metadata') or {}, 'file': path, 'off': off}
+
+    def handle_alert(self, ev, path, off, now):
+        rec = self.alert_record(ev, path, off, now)
+        if not rec:
+            return
+        dev, other, sid, sig, ts = rec['dev'], rec['other'], rec['sid'], rec['sig'], rec['ts']
+        a = ev.get('alert', {})
         self.st['events'].append(rec)
         d = self.st['dev'].setdefault(dev, {})
         for k in ('total', 'since', 'day', 'last_alert', 'last_upd'):
@@ -252,6 +259,68 @@ class Watcher:
         if name:
             le['name'] = name
         le['last'] = ts
+
+    # ---------- earlier logs ----------
+    def backfill(self, now=None):
+        """Once: write reports for alerts already in the stored logs from before CrysLog started
+        reading them (within report_retention_days). No notifications are sent for these."""
+        if self.st.get('backfilled'):
+            return []
+        now = now or time.time()
+        boundary = min([e['ts'] for e in self.st['events']] + [now])
+        first_day = time.strftime('%Y-%m-%d', time.localtime(boundary - int(self.opts.get('report_retention_days', 30)) * 86400))
+        last_day = time.strftime('%Y-%m-%d', time.localtime(boundary))
+        days = {}
+        for folder in sorted(glob.glob(os.path.join(LOG_ROOT, '*', '[0-9]' * 4 + '-[0-9][0-9]-[0-9][0-9]'))):
+            if first_day <= os.path.basename(folder) <= last_day:
+                days.setdefault(os.path.basename(folder), []).append(folder)
+        evs = []
+        old = {'leases': {}, 'detect_events': []}
+        cur = (self.st['leases'], self.st['detect_events'], self.st['detect'])
+        self.st['leases'], self.st['detect_events'], self.st['detect'] = old['leases'], old['detect_events'], {}
+        try:
+            for day in sorted(days):
+                found = []
+                for folder in days[day]:
+                    path = os.path.join(folder, 'suricata.log')
+                    for line, off in _lines(path, '"event_type":"alert"'):
+                        i = line.find(': {')
+                        try:
+                            ev = json.loads(line[i + 2:]) if i >= 0 else None
+                        except ValueError:
+                            ev = None
+                        rec = ev and self.alert_record(ev, path, off, now)
+                        if rec and rec['ts'] < boundary:
+                            found.append(rec)
+                if not found:
+                    continue
+                evs += found
+                for folder in days[day]:
+                    for name in DHCP_LOGS:
+                        for line, off in _lines(os.path.join(folder, name), 'DHCP'):
+                            self.on_dhcp(line, '', off, now)
+                    if self.rules:
+                        for line, off in _lines(os.path.join(folder, 'filterlog.log'), tuple(self.rules)):
+                            self.on_filterlog(line, '', off, now)
+        finally:
+            self.st['leases'], self.st['detect_events'], self.st['detect'] = cur
+        st = {'leases': dict(cur[0]), 'detect_events': old['detect_events']}
+        st['leases'].update(old['leases'])
+        written = []
+        byday = {}
+        for e in evs:
+            byday.setdefault(time.strftime('%Y-%m-%d', time.localtime(e['ts'])), []).append(e)
+        for day, de in sorted(byday.items()):
+            de.sort(key=lambda e: e['ts'])
+            try:
+                name = report.save('earlier', 'Alerts found in the stored logs for %s' % day, de, st, self.opts, de[-1]['ts'])
+                written.append(name)
+                log('earlier logs: report %s written (%d alerts, no notification)' % (name, len(de)))
+            except Exception as e:
+                log('earlier logs: report for %s failed: %s' % (day, e))
+        self.st['backfilled'] = boundary
+        log('earlier logs checked from %s to %s: %d alert(s), %d report(s)' % (first_day, last_day, len(evs), len(written)))
+        return written
 
     # ---------- reports ----------
     def device_report(self, dev, now):
@@ -345,6 +414,27 @@ class Watcher:
         self.summary(now)
 
 
+def _lines(path, needles):
+    """(line, offset) for lines containing any needle, from path or path.gz (offsets are in the
+    uncompressed text, which is how reports find raw lines again)."""
+    if isinstance(needles, str):
+        needles = (needles,)
+    for p, opener in ((path, open), (path + '.gz', gzip.open)):
+        if not os.path.exists(p):
+            continue
+        off = 0
+        try:
+            with opener(p, 'rb') as f:
+                for raw in f:
+                    line = raw.decode('utf-8', 'replace')
+                    if any(n in line for n in needles):
+                        yield line.rstrip('\n'), off
+                    off += len(raw)
+        except (OSError, EOFError) as e:
+            log('earlier logs: could not read %s: %s' % (p, e))
+        return
+
+
 def query_of(ev):
     """The name a device asked for: DNS query, TLS SNI or HTTP host."""
     dns = ev.get('dns') or {}
@@ -399,6 +489,11 @@ def main():
             log('report %s converted to data; it now uses the current layout' % n)
     except Exception as e:
         log('report conversion failed: %s' % e)
+    try:
+        w.backfill()
+        write_json(STATE, w.st)
+    except Exception as e:
+        log('earlier logs check failed: %s' % e)
     log('watcher started; notify service %s; LAN %s; gateways %s; detect rules %d; reports at %s' % (
         opts.get('notify_service') or '(none, HA notifications only)',
         ', '.join(opts.get('lan_networks') or []) or 'private ranges', ', '.join(opts.get('gateway_addresses') or []) or 'none',
