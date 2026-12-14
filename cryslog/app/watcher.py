@@ -394,6 +394,11 @@ def main():
         log('add-on info lookup failed, reports will not be linked: %s' % e)
     os.makedirs(REPORTS, exist_ok=True)
     lookup.load_notes()
+    try:
+        for n in report.migrate(w.st, opts):
+            log('report %s converted to data; it now uses the current layout' % n)
+    except Exception as e:
+        log('report conversion failed: %s' % e)
     log('watcher started; notify service %s; LAN %s; gateways %s; detect rules %d; reports at %s' % (
         opts.get('notify_service') or '(none, HA notifications only)',
         ', '.join(opts.get('lan_networks') or []) or 'private ranges', ', '.join(opts.get('gateway_addresses') or []) or 'none',

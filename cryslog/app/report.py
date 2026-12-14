@@ -1,7 +1,8 @@
 """Builds the detail reports: more than the notification, less than the raw log.
 
-A report is a static HTML fragment saved under /data/reports. The report server wraps it in
-a page. Each device gets a section with its name, MAC, the alert groups (what the rule means,
+A report is saved under /data/reports as data (JSON): the alerts, the device facts and the raw
+log lines as they were when it was made. The page is rendered when it is opened, so every report
+always uses the current layout and the current descriptions. The report server wraps it in a page. Each device gets a section with its name, MAC, the alert groups (what the rule means,
 which domains, which other ends, when), nearby DoH/DoT hits from the same device, and the
 matching raw log lines starting at the first relevant entry.
 """
@@ -84,7 +85,7 @@ def _when(a, b):
     return _t(a) if int(a) == int(b) else '%s to %s' % (_t(a), time.strftime('%H:%M:%S', time.localtime(b)))
 
 
-def device_block(dev, evs, st, opts, notes, trackers):
+def device_block(dev, evs, st, opts, notes, trackers, raws=None):
     h = []
     lease = st.get('leases', {}).get(dev, {})
     mac = lease.get('mac', '')
@@ -155,7 +156,10 @@ def device_block(dev, evs, st, opts, notes, trackers):
         if len(rows) > HITS_PER_GROUP:
             h.append('<p class="muted">%d more rows not shown.</p>' % (len(rows) - HITS_PER_GROUP))
 
-        path, raw = raw_excerpt(g0['file'], g0['off'], dev, sid)
+        if raws is not None and '%s|%s' % (dev, sid) in raws:
+            path, raw = raws['%s|%s' % (dev, sid)]
+        else:
+            path, raw = raw_excerpt(g0['file'], g0['off'], dev, sid)
         h.append('<details><summary>Raw log lines (%d, from the first relevant entry in %s)</summary><pre>%s</pre></details>' % (
             len(raw), escape(path), escape('\n'.join(raw)) or 'The log file is no longer available.'))
 
@@ -184,33 +188,61 @@ def label_for(kind, evs, st):
     return ('Daily summary' if kind == 'summary' else 'Device alert') + ': %s from %s' % (what, who)
 
 
-def render(title, evs, st, opts, now):
+def snapshot(kind, title, evs, st, opts, now):
+    """Everything a report needs, frozen at the time it is made."""
+    evs = sorted(evs, key=lambda e: e['ts'])
+    devs = sorted({e['dev'] for e in evs})
+    ctx = int(opts.get('context_minutes', 15)) * 60
+    raws = {}
+    for e in evs:
+        key = '%s|%s' % (e['dev'], e['sid'])
+        if key not in raws:
+            raws[key] = list(raw_excerpt(e['file'], e['off'], e['dev'], e['sid']))
+    detect = []
+    if evs:
+        lo, hi = evs[0]['ts'] - ctx, evs[-1]['ts'] + ctx
+        detect = [d for d in st.get('detect_events', []) if d.get('src') in devs and lo <= d.get('ts', 0) <= hi]
+    return {'title': title, 'now': now, 'events': evs,
+            'leases': {d: st.get('leases', {}).get(d, {}) for d in devs},
+            'detect_events': detect, 'context_minutes': ctx // 60, 'raws': raws}
+
+
+def render_data(d):
     notes = lookup.load_notes()
     trackers = lookup.load_trackers()
-    evs = sorted(evs, key=lambda e: e['ts'])
+    st = {'leases': d.get('leases', {}), 'detect_events': d.get('detect_events', [])}
+    opts = {'context_minutes': d.get('context_minutes', 15)}
+    raws = {k: tuple(v) for k, v in (d.get('raws') or {}).items()}
     devs = {}
-    for e in evs:
+    for e in d.get('events', []):
         devs.setdefault(e['dev'], []).append(e)
     h = []
-    for d, v in sorted(devs.items(), key=lambda kv: -len(kv[1])):
-        h.append(device_block(d, v, st, opts, notes, trackers))
+    for dev, v in sorted(devs.items(), key=lambda kv: -len(kv[1])):
+        h.append(device_block(dev, v, st, opts, notes, trackers, raws))
     h.append('<p class="muted foot">%s. Generated %s. Tracker list: %s.</p>' % (
-        escape(title), _t(now), '%d domains, Disconnect tracking protection list, CC BY-NC-SA 4.0' % len(trackers)
+        escape(d.get('title', '')), _t(d.get('now', 0)), '%d domains, Disconnect tracking protection list, CC BY-NC-SA 4.0' % len(trackers)
         if trackers else 'not loaded'))
     return '\n'.join(h)
+
+
+def render(title, evs, st, opts, now):
+    return render_data(snapshot('', title, evs, st, opts, now))
+
+
+def _write_json(path, obj):
+    tmp = path + '.tmp'
+    with open(tmp, 'w') as f:
+        json.dump(obj, f)
+    os.replace(tmp, path)
 
 
 def save(kind, title, evs, st, opts, now):
     os.makedirs(REPORTS, exist_ok=True)
     name = safe_name(kind, now)
-    tmp = os.path.join(REPORTS, name + '.tmp')
-    with open(tmp, 'w') as f:
-        f.write(render(title, evs, st, opts, now))
-    os.replace(tmp, os.path.join(REPORTS, name))
     meta = {'label': label_for('summary' if kind == 'summary' else 'device', evs, st), 'ts': now,
-            'alerts': len(evs), 'devices': sorted({e['dev'] for e in evs})}
-    with open(os.path.join(REPORTS, name[:-5] + '.json'), 'w') as f:
-        json.dump(meta, f)
+            'alerts': len(evs), 'devices': sorted({e['dev'] for e in evs}),
+            'data': snapshot(kind, title, evs, st, opts, now)}
+    _write_json(os.path.join(REPORTS, name[:-5] + '.json'), meta)
     return name
 
 
@@ -222,21 +254,65 @@ def meta(name):
         return {}
 
 
-def list_reports():
+def body(name):
+    """The report's HTML, rendered now from its data (reports from before 1.2.1 may be plain HTML)."""
+    d = meta(name).get('data')
+    if d:
+        return render_data(d)
+    with open(os.path.join(REPORTS, name), encoding='utf-8') as f:
+        return f.read()
+
+
+def _name_time(name):
     try:
-        return sorted((n for n in os.listdir(REPORTS) if NAME_RE.match(n)), reverse=True)
+        return time.mktime(time.strptime(name[:15], '%Y%m%d-%H%M%S'))
+    except ValueError:
+        return 0
+
+
+def migrate(st, opts):
+    """Turn reports saved as finished HTML into data reports, when their alerts are still known."""
+    done = []
+    for name in list_reports():
+        html = os.path.join(REPORTS, name)
+        m = meta(name)
+        if m.get('data') or not os.path.exists(html):
+            continue
+        ts = m.get('ts') or _name_time(name)
+        kind = name[16:-5]
+        evs = [e for e in st.get('events', []) if ts - 86400 <= e.get('ts', 0) <= ts + 1]
+        if kind.startswith('device-'):
+            evs = [e for e in evs if e.get('dev') == kind[7:]]
+        if not evs:
+            continue
+        title = ('Alerts for device %s' % kind[7:]) if kind.startswith('device-') else 'Daily summary'
+        m.update({'label': m.get('label') or label_for('summary' if kind == 'summary' else 'device', evs, st),
+                  'ts': ts, 'alerts': len(evs), 'devices': sorted({e['dev'] for e in evs}),
+                  'data': snapshot(kind, title, evs, st, opts, ts)})
+        _write_json(html[:-5] + '.json', m)
+        os.remove(html)
+        done.append(name)
+    return done
+
+
+def list_reports():
+    """Report names (<time>-<kind>.html), newest first, whether saved as data or as old HTML."""
+    try:
+        files = os.listdir(REPORTS)
     except OSError:
         return []
+    names = set(n for n in files if NAME_RE.match(n))
+    names |= set(n[:-5] + '.html' for n in files if n.endswith('.json') and NAME_RE.match(n[:-5] + '.html'))
+    return sorted(names, reverse=True)
 
 
 def prune(days, now):
     cutoff = now - days * 86400
     for n in list_reports():
-        p = os.path.join(REPORTS, n)
-        try:
-            if os.path.getmtime(p) < cutoff:
-                os.remove(p)
-                if os.path.exists(p[:-5] + '.json'):
-                    os.remove(p[:-5] + '.json')
-        except OSError:
-            pass
+        ts = meta(n).get('ts') or _name_time(n)
+        if ts and ts < cutoff:
+            for p in (os.path.join(REPORTS, n), os.path.join(REPORTS, n[:-5] + '.json')):
+                try:
+                    os.remove(p)
+                except OSError:
+                    pass

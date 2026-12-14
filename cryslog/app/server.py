@@ -105,8 +105,7 @@ class Handler(BaseHTTPRequestHandler):
             self.history(path[3:], names, prefix)
         elif path.startswith('/pdf/') and path[5:-4] in names and path.endswith('.pdf'):
             name = path[5:-4]
-            with open(os.path.join(REPORTS, name), encoding='utf-8') as f:
-                data = pdf.html_to_pdf(f.read(), title=name[:-5])
+            data = pdf.html_to_pdf(report.body(name), title=name[:-5])
             self.send(200, data, 'application/pdf', {
                 'Content-Disposition': 'attachment; filename="cryslog-report-%s.pdf"' % name[:-5]})
         else:
@@ -128,8 +127,7 @@ class Handler(BaseHTTPRequestHandler):
 
     @staticmethod
     def body_of(name):
-        with open(os.path.join(REPORTS, name), encoding='utf-8') as f:
-            return f.read()
+        return report.body(name)
 
     def show(self, name, names, prefix):
         latest = ''

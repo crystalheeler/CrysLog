@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.1
+- Reports are saved as data and rendered when opened, so every report (and its PDF) always uses the current layout and descriptions.
+- Reports saved as finished pages by older versions are converted at start when their alerts are still known (3 days).
+
 ## 1.2.0
 - New report page design: CrysLog logo, a fixed **Latest** table (5 newest reports: date, report name, PDF) with the selected report below it.
 - **History** page lists every kept report; a report opens in a window with Download PDF and close (X).

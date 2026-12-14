@@ -96,8 +96,9 @@ class MonitorTest(unittest.TestCase):
         names = report.list_reports()
         summ = [n for n in names if n.endswith('-summary.html')]
         self.assertTrue(summ)
-        with open(os.path.join(os.environ['SSM_DATA'], 'reports', summ[0])) as f:
-            html = f.read()
+        self.assertFalse(os.path.exists(os.path.join(os.environ['SSM_DATA'], 'reports', summ[0])))  # saved as data
+        self.assertIn('data', report.meta(summ[0]))
+        html = report.body(summ[0])
         self.assertIn('tracker.example-ads.cc', html)
         self.assertIn('Note: Test ad network; Example Ads: Advertising (tracker list)', html)
         self.assertIn('Example Ads: Advertising (tracker list)', html)
@@ -107,6 +108,32 @@ class MonitorTest(unittest.TestCase):
         # DoH from the same device 5 minutes later is shown; the other device 3 hours later is not
         self.assertIn('203.0.113.9', html)
         self.assertNotIn('192.168.50.31', html)
+
+    def test_old_html_report_is_converted(self):
+        rdir = os.path.join(os.environ['SSM_DATA'], 'reports')
+        ts = max(e['ts'] for e in self.w.st['events']) + 60
+        old = time.strftime('%Y%m%d-%H%M%S', time.localtime(ts)) + '-device-192.168.50.30.html'
+        with open(os.path.join(rdir, old), 'w') as f:
+            f.write('<h2>Device 192.168.50.30</h2><h3>5x old layout</h3>')
+        gone = time.strftime('%Y%m%d-%H%M%S', time.localtime(ts)) + '-device-192.168.50.99.html'
+        with open(os.path.join(rdir, gone), 'w') as f:
+            f.write('<p>alerts no longer known</p>')
+        self.assertEqual(report.migrate(self.w.st, self.w.opts), [old])
+        self.assertIn(old, report.list_reports())
+        self.assertFalse(os.path.exists(os.path.join(rdir, old)))
+        html = report.body(old)
+        self.assertIn('Source Device', html)
+        self.assertNotIn('old layout', html)
+        self.assertIn('Device alert:', report.meta(old)['label'])
+        self.assertEqual(report.body(gone), '<p>alerts no longer known</p>')  # kept as it was
+        ancient = '20200101-000000-device-192.168.50.30.html'
+        with open(os.path.join(rdir, ancient[:-5] + '.json'), 'w') as f:
+            json.dump({'ts': time.mktime(time.strptime('2020-01-01', '%Y-%m-%d')), 'data': {'events': []}}, f)
+        report.prune(30, ts)
+        self.assertNotIn(ancient, report.list_reports())
+        self.assertIn(old, report.list_reports())
+        for n in (old[:-5] + '.json', gone):
+            os.remove(os.path.join(rdir, n))
 
     def test_server_and_pdf(self):
         if not report.list_reports():
