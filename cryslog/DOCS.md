@@ -41,7 +41,7 @@ and turns Suricata IDS alerts into Home Assistant notifications, a daily summary
 
 ## Reports
 
-Open **Security reports** in the sidebar, or tap a notification or the summary's report link. The newest report opens
+Turn on **Show in sidebar** on the add-on's Info page (Home Assistant leaves it off for store add-ons), then open **CrysLog** in the sidebar, or tap a notification or the summary's report link. The newest report opens
 first, with all others listed at the top and a PDF download. Home Assistant cannot link straight to one report inside
 an add-on page, so every link opens the newest report.
 
