@@ -145,6 +145,42 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(pushes, [])
         os.remove(os.path.join(os.environ['SSM_DATA'], 'reports', new[0][:-5] + '.json'))
 
+    def _detect_watcher(self, start, **opts):
+        w = watcher.Watcher(dict(OPTS, **opts))
+        w.pushes = []
+        w.push = lambda *a, **k: w.pushes.append((a, k))
+        w.st.update(summary_date='x', summary_from=start, dev={}, events=[], leases={},
+                    detect_events=[{'ts': start + 3600, 'kind': 'doh', 'label': 'DoH', 'src': '192.168.50.32', 'dst': '203.0.113.9'}],
+                    detect={'doh': {'192.168.50.32': {'n': 1, 'dsts': ['203.0.113.9'], 'first': start, 'last': start}}})
+        return w
+
+    def test_summary_push_modes(self):
+        start = time.mktime(time.strptime('2030-02-05 08:00', '%Y-%m-%d %H:%M'))
+        rdir = os.path.join(os.environ['SSM_DATA'], 'reports')
+        for mode, n in (('activity', 1), ('off', 0), ('alerts', 0)):
+            before = set(report.list_reports())
+            w = self._detect_watcher(start, summary_push=mode)
+            w.summary(now=start + 86400 + 60)
+            self.assertEqual(len(w.pushes), n, mode)
+            new = set(report.list_reports()) - before
+            self.assertEqual(len(new), 1, mode)  # the report is saved whatever the push mode
+            for x in new:
+                os.remove(os.path.join(rdir, x[:-5] + '.json'))
+
+    def test_weekly_summary(self):
+        start = time.mktime(time.strptime('2030-02-05 08:00', '%Y-%m-%d %H:%M'))  # a Tuesday
+        w = self._detect_watcher(start, summary_period='weekly', summary_weekday='monday', summary_push='activity')
+        before = set(report.list_reports())
+        for day in range(1, 6):  # Wednesday to Sunday: nothing
+            w.summary(now=start + day * 86400 + 60)
+        self.assertEqual(w.pushes, [])
+        self.assertEqual(set(report.list_reports()), before)
+        w.summary(now=start + 6 * 86400 + 60)  # Monday
+        self.assertEqual(w.pushes[0][0][0], 'Network security weekly summary')
+        new = sorted(set(report.list_reports()) - before)
+        self.assertEqual(report.meta(new[0])['label'], 'Weekly summary: no alerts; 1 DoH connection from 1 device')
+        os.remove(os.path.join(os.environ['SSM_DATA'], 'reports', new[0][:-5] + '.json'))
+
     def test_earlier_logs_become_reports(self):
         prev = '2030-01-01'
         d = os.path.join(os.environ['SSM_LOG_ROOT'], HOST, prev)

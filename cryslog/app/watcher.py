@@ -3,12 +3,13 @@
 
 - Suricata EVE alerts (suricata.log): push when a device reaches push_threshold flagged
   attempts, then quiet_hours of silence for that device (its notification is updated without
-  sound); immediate push for severity 1 alerts; one summary each day at summary_hour.
+  sound); immediate push for severity 1 alerts; one summary each day (or week, summary_period) at summary_hour.
 - pf filterlog lines whose rule id is listed in detect_rules: counted as DoH / DoT
   connections for the summary and shown on detail reports when they come from the same
   device near the time of an alert.
 - DHCP logs (ISC dhcpd, Kea, dnsmasq): device names and MAC addresses for the reports.
-A summary section only appears when it has entries; nothing at all is sent on a quiet day.
+A summary section only appears when it has entries; nothing at all is saved or sent on a quiet day.
+The summary push follows summary_push (alerts / activity / off).
 """
 import glob
 import gzip
@@ -345,6 +346,10 @@ class Watcher:
         today = time.strftime('%Y-%m-%d', lt)
         if lt.tm_hour < int(self.opts.get('summary_hour', 8)) or self.st.get('summary_date') == today:
             return
+        weekly = self.opts.get('summary_period') == 'weekly'
+        if weekly and time.strftime('%A', lt).lower() != (self.opts.get('summary_weekday') or 'monday'):
+            return
+        period = 'Weekly' if weekly else 'Daily'
         first = 'summary_date' not in self.st
         self.st['summary_date'] = today
         since = self.st.get('summary_from') or (now - 86400)
@@ -357,7 +362,7 @@ class Watcher:
         det = [d for d in self.st['detect_events'] if since <= d.get('ts', 0) <= now]
         # A summary report goes on the dashboard whenever there was activity (alerts or DoH/DoT).
         if evs or det:
-            self.write_report('summary', 'Daily summary: %s to %s' % (hm(since), hm(now)), evs, now, det)
+            self.write_report('summary', '%s summary: %s to %s' % (period, hm(since), hm(now)), evs, now, det)
         if rows:
             total = sum(n for n, ip in rows)
             lines.append('**%d flagged alerts from %d device(s) since the last summary.** Nothing was blocked.' % (total, len(rows)))
@@ -388,9 +393,9 @@ class Watcher:
                 lines.append('- %s: %d connection(s) to %s (%s to %s)' % (
                     ip, n, ', '.join(v['dsts']) or 'unknown', hm(v['first']), hm(v['last'])))
             short.append('%s: ' % ('DoH' if kind == 'doh' else 'DoT') + ', '.join('%s %d' % (ip, n) for n, ip in rows_k[:5]))
-        # Push only for real IDS alerts; DoH/DoT alone gets a dashboard report but no notification.
-        if rows:
-            self.push('Network security daily summary', '; '.join(short)[:400], 'ids-summary', quiet=True, panel='\n'.join(lines))
+        mode = self.opts.get('summary_push') or 'alerts'
+        if (mode == 'alerts' and rows) or (mode == 'activity' and lines):
+            self.push('Network security %s summary' % period.lower(), '; '.join(short)[:400], 'ids-summary', quiet=True, panel='\n'.join(lines))
         self.st['detect'] = {}
         self.st['summary_from'] = now
         for d in self.st['dev'].values():

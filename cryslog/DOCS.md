@@ -31,7 +31,10 @@ and turns Suricata IDS alerts into Home Assistant notifications, a daily summary
 | `notify_service` | Mobile app notify service, e.g. `mobile_app_my_phone`. Empty: Home Assistant notifications only. |
 | `push_threshold` | Flagged attempts from one device before a push (default 5). |
 | `quiet_hours` | Hours of silence per device after a push; its notification is updated without sound meanwhile. |
-| `summary_hour` | Local hour of the daily summary. No summary is sent on a quiet day. |
+| `summary_period` | `daily` (default) or `weekly`. A summary report is saved when there was activity (IDS alerts or DoH/DoT); nothing on a quiet day or week. |
+| `summary_weekday` | Day of the weekly summary (default `monday`). |
+| `summary_hour` | Local hour of the summary. |
+| `summary_push` | When the summary also sends a push: `alerts` (default, only real IDS alerts), `activity` (also DoH/DoT alone) or `off`. |
 | `log_retention_days` | Days to keep stored logs. |
 | `report_retention_days` | Days to keep detail reports. |
 | `context_minutes` | DoH/DoT hits from the same device within this many minutes of its alerts are shown on its report. |

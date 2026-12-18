@@ -17,8 +17,17 @@ configuration:
     name: Push threshold
   quiet_hours:
     name: Quiet hours after a push
+  summary_period:
+    name: Summary report
+    description: daily, or weekly on the summary weekday. A report is saved only when there was activity.
+  summary_weekday:
+    name: Summary weekday
+    description: Day of the weekly summary (used when Summary report is weekly).
   summary_hour:
-    name: Daily summary hour
+    name: Summary hour
+  summary_push:
+    name: Summary push
+    description: alerts = only when there were real IDS alerts; activity = also for DoH/DoT alone; off = never.
   log_retention_days:
     name: Log retention (days)
   report_retention_days:

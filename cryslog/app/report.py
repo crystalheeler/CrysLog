@@ -198,16 +198,16 @@ def _detect_part(detect):
 def label_for(kind, evs, st, detect=None):
     devs = sorted({e['dev'] for e in evs})
     n = len(evs)
-    if kind == 'summary' and not evs:
-        return 'Daily summary: no alerts' + ('; ' + _detect_part(detect) if detect else ', nothing detected')
+    if kind.startswith('summary') and not evs:
+        return ('Weekly' if kind == 'summary-weekly' else 'Daily') + ' summary: no alerts' + ('; ' + _detect_part(detect) if detect else ', nothing detected')
     what = '%d alert%s' % (n, '' if n == 1 else 's')
     if len(devs) == 1:
         nm = st.get('leases', {}).get(devs[0], {}).get('name')
         who = devs[0] + (' (%s)' % nm if nm else '')
     else:
         who = '%d devices' % len(devs)
-    head = {'summary': 'Daily summary', 'earlier': 'Found in earlier logs'}.get(kind, 'Device alert')
-    return head + ': %s from %s' % (what, who) + ('; ' + _detect_part(detect) if kind == 'summary' and detect else '')
+    head = {'summary': 'Daily summary', 'summary-weekly': 'Weekly summary', 'earlier': 'Found in earlier logs'}.get(kind, 'Device alert')
+    return head + ': %s from %s' % (what, who) + ('; ' + _detect_part(detect) if kind.startswith('summary') and detect else '')
 
 
 def snapshot(kind, title, evs, st, opts, now, detect_all=None):
@@ -287,7 +287,10 @@ def _write_json(path, obj):
 def save(kind, title, evs, st, opts, now, detect_all=None):
     os.makedirs(REPORTS, exist_ok=True)
     name = safe_name(kind, now)
-    meta = {'label': label_for(kind if kind in ('summary', 'earlier') else 'device', evs, st, detect_all), 'ts': now,
+    lk = kind if kind in ('summary', 'earlier') else 'device'
+    if kind == 'summary' and title.startswith('Weekly'):
+        lk = 'summary-weekly'
+    meta = {'label': label_for(lk, evs, st, detect_all), 'ts': now,
             'alerts': len(evs), 'devices': sorted({e['dev'] for e in evs}),
             'data': snapshot(kind, title, evs, st, opts, now, detect_all)}
     _write_json(os.path.join(REPORTS, name[:-5] + '.json'), meta)

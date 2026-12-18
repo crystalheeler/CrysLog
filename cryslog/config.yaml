@@ -1,5 +1,5 @@
 name: "CrysLog"
-version: "1.2.5"
+version: "1.2.6"
 slug: cryslog
 description: "CrysLog: TLS syslog receiver for gateways and firewalls, with Suricata alert pushes, a daily summary and detailed reports."
 url: "https://github.com/crystalheeler/CrysLog"
@@ -26,7 +26,10 @@ options:
   gateway_addresses: []
   push_threshold: 5
   quiet_hours: 6
+  summary_period: daily
+  summary_weekday: monday
   summary_hour: 8
+  summary_push: alerts
   log_retention_days: 90
   report_retention_days: 30
   context_minutes: 15
@@ -44,7 +47,10 @@ schema:
   notify_service: str?
   push_threshold: int(1,1000)
   quiet_hours: int(0,72)
+  summary_period: list(daily|weekly)
+  summary_weekday: list(monday|tuesday|wednesday|thursday|friday|saturday|sunday)
   summary_hour: int(0,23)
+  summary_push: list(alerts|activity|off)
   log_retention_days: int(1,3650)
   report_retention_days: int(1,365)
   context_minutes: int(1,240)
