@@ -94,6 +94,8 @@ class MonitorTest(unittest.TestCase):
         panel = k['panel']
         self.assertIn('[Open detailed report](/app/abc_cryslog)', panel)
         self.assertIn('Device 192.168.50.30 (Phone)', panel)
+        summ_label = report.meta([n for n in report.list_reports() if n.endswith('-summary.html')][0])['label']
+        self.assertEqual(summ_label, 'Daily summary: 8 alerts from 192.168.50.30 (Phone); 1 DoH connection from 1 device')
         names = report.list_reports()
         summ = [n for n in names if n.endswith('-summary.html')]
         self.assertTrue(summ)
@@ -106,6 +108,7 @@ class MonitorTest(unittest.TestCase):
         self.assertIn('Guest phone', html)
         self.assertIn('randomized', html)
         self.assertIn('<h2>Raw Logs</h2>', html)
+        self.assertIn('Encrypted DNS (DoH/DoT) since the last summary', html)
         self.assertIn('8 lines, one per alert above,', html)
         # only one raw line per alert: later alerts from the same device are not pulled in
         e0 = self.w.st['events'][0]
@@ -113,6 +116,34 @@ class MonitorTest(unittest.TestCase):
         # DoH from the same device 5 minutes later is shown; the other device 3 hours later is not
         self.assertIn('203.0.113.9', html)
         self.assertNotIn('192.168.50.31', html)
+
+    def test_detect_only_day_report_without_push(self):
+        w = watcher.Watcher(OPTS)
+        pushes = []
+        w.push = lambda *a, **k: pushes.append((a, k))
+        start = time.mktime(time.strptime('2030-01-05 08:00', '%Y-%m-%d %H:%M'))
+        w.st.update(summary_date='2030-01-05', summary_from=start, dev={}, events=[],
+                    leases={'192.168.50.31': {'name': 'Guest iPhone'}},
+                    detect_events=[{'ts': start + 3600 * i, 'kind': 'doh', 'label': 'DoH', 'src': '192.168.50.31',
+                                    'dst': '203.0.113.%d' % (9 + i % 2)} for i in range(3)],
+                    detect={'doh': {'192.168.50.31': {'n': 3, 'dsts': ['203.0.113.9'], 'first': start, 'last': start}}})
+        before = set(report.list_reports())
+        w.summary(now=start + 86400 + 60)
+        self.assertEqual(pushes, [])  # no notification without a real alert
+        new = sorted(set(report.list_reports()) - before)
+        self.assertEqual(len(new), 1)
+        self.assertTrue(new[0].endswith('-summary.html'))
+        self.assertEqual(report.meta(new[0])['label'], 'Daily summary: no alerts; 3 DoH connections from 1 device')
+        html = report.body(new[0])
+        self.assertIn('Encrypted DNS (DoH/DoT) since the last summary', html)
+        self.assertIn('192.168.50.31 (Guest iPhone)', html)
+        self.assertIn('203.0.113.10, 203.0.113.9', html)
+        self.assertEqual(w.st['detect'], {})
+        # a quiet day after that: no report, no push
+        w.summary(now=start + 2 * 86400 + 60)
+        self.assertEqual(set(report.list_reports()) - before, set(new))
+        self.assertEqual(pushes, [])
+        os.remove(os.path.join(os.environ['SSM_DATA'], 'reports', new[0][:-5] + '.json'))
 
     def test_earlier_logs_become_reports(self):
         prev = '2030-01-01'

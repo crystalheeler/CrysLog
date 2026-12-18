@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.2.5
+- A daily summary report is now saved on every day with activity, including days with only DoH/DoT connections. Summary reports have a new **Encrypted DNS (DoH/DoT)** section listing every connection since the last summary.
+- The daily summary push is sent only when there were real IDS alerts. DoH/DoT alone no longer sends a notification.
+
 ## 1.2.4
 - App icon and logo: the CrysLog diamond shield replaces the default puzzle piece.
 

@@ -328,12 +328,12 @@ class Watcher:
         evs = [e for e in self.st['events'] if e['dev'] == dev and e['ts'] >= since]
         self.write_report('device-' + dev, 'Alerts for device %s since %s' % (dev, hm(since)), evs, now)
 
-    def write_report(self, kind, title, evs, now):
-        if not evs:
+    def write_report(self, kind, title, evs, now, detect_all=None):
+        if not evs and detect_all is None:
             return None
         try:
-            name = report.save(kind, title, evs, self.st, self.opts, now)
-            log('report written: %s (%d alerts)' % (name, len(evs)))
+            name = report.save(kind, title, evs, self.st, self.opts, now, detect_all)
+            log('report written: %s (%d alerts, %d DoH/DoT)' % (name, len(evs), len(detect_all or [])))
             return name
         except Exception as e:
             log('report failed: %s' % e)
@@ -353,9 +353,12 @@ class Watcher:
             return
         rows = sorted(((d.get('day', 0), ip) for ip, d in self.st['dev'].items() if d.get('day', 0)), reverse=True)
         lines, short = [], []
+        evs = [e for e in self.st['events'] if e['ts'] >= since] if rows else []
+        det = [d for d in self.st['detect_events'] if since <= d.get('ts', 0) <= now]
+        # A summary report goes on the dashboard whenever there was activity (alerts or DoH/DoT).
+        if evs or det:
+            self.write_report('summary', 'Daily summary: %s to %s' % (hm(since), hm(now)), evs, now, det)
         if rows:
-            evs = [e for e in self.st['events'] if e['ts'] >= since]
-            self.write_report('summary', 'Daily summary: %s to %s' % (hm(since), hm(now)), evs, now)
             total = sum(n for n, ip in rows)
             lines.append('**%d flagged alerts from %d device(s) since the last summary.** Nothing was blocked.' % (total, len(rows)))
             for n, ip in rows[:10]:
@@ -385,7 +388,8 @@ class Watcher:
                 lines.append('- %s: %d connection(s) to %s (%s to %s)' % (
                     ip, n, ', '.join(v['dsts']) or 'unknown', hm(v['first']), hm(v['last'])))
             short.append('%s: ' % ('DoH' if kind == 'doh' else 'DoT') + ', '.join('%s %d' % (ip, n) for n, ip in rows_k[:5]))
-        if lines:
+        # Push only for real IDS alerts; DoH/DoT alone gets a dashboard report but no notification.
+        if rows:
             self.push('Network security daily summary', '; '.join(short)[:400], 'ids-summary', quiet=True, panel='\n'.join(lines))
         self.st['detect'] = {}
         self.st['summary_from'] = now

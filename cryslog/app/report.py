@@ -186,9 +186,20 @@ def device_block(dev, evs, st, opts, notes, trackers, raws=None):
     return '\n'.join(h)
 
 
-def label_for(kind, evs, st):
+def _detect_part(detect):
+    if not detect:
+        return ''
+    kinds = sorted({d.get('label') or d.get('kind', '').upper() for d in detect})
+    n = len(detect)
+    return '%d %s connection%s from %d device%s' % (n, '/'.join(kinds), '' if n == 1 else 's',
+                                                     len({d.get('src') for d in detect}), '' if len({d.get('src') for d in detect}) == 1 else 's')
+
+
+def label_for(kind, evs, st, detect=None):
     devs = sorted({e['dev'] for e in evs})
     n = len(evs)
+    if kind == 'summary' and not evs:
+        return 'Daily summary: no alerts' + ('; ' + _detect_part(detect) if detect else ', nothing detected')
     what = '%d alert%s' % (n, '' if n == 1 else 's')
     if len(devs) == 1:
         nm = st.get('leases', {}).get(devs[0], {}).get('name')
@@ -196,13 +207,15 @@ def label_for(kind, evs, st):
     else:
         who = '%d devices' % len(devs)
     head = {'summary': 'Daily summary', 'earlier': 'Found in earlier logs'}.get(kind, 'Device alert')
-    return head + ': %s from %s' % (what, who)
+    return head + ': %s from %s' % (what, who) + ('; ' + _detect_part(detect) if kind == 'summary' and detect else '')
 
 
-def snapshot(kind, title, evs, st, opts, now):
-    """Everything a report needs, frozen at the time it is made."""
+def snapshot(kind, title, evs, st, opts, now, detect_all=None):
+    """Everything a report needs, frozen at the time it is made. detect_all (summaries only) is every
+    DoH/DoT connection since the last summary, shown in its own section."""
     evs = sorted(evs, key=lambda e: e['ts'])
-    devs = sorted({e['dev'] for e in evs})
+    detect_all = sorted(detect_all or [], key=lambda d: d.get('ts', 0))
+    devs = sorted({e['dev'] for e in evs} | {d.get('src') for d in detect_all})
     ctx = int(opts.get('context_minutes', 15)) * 60
     raws = {}
     for e in evs:
@@ -216,7 +229,26 @@ def snapshot(kind, title, evs, st, opts, now):
         detect = [d for d in st.get('detect_events', []) if d.get('src') in devs and lo <= d.get('ts', 0) <= hi]
     return {'title': title, 'now': now, 'events': evs,
             'leases': {d: st.get('leases', {}).get(d, {}) for d in devs},
-            'detect_events': detect, 'context_minutes': ctx // 60, 'raws': raws}
+            'detect_events': detect, 'detect_all': detect_all, 'context_minutes': ctx // 60, 'raws': raws}
+
+
+def detect_section(detect, leases):
+    """All DoH/DoT connections since the last summary, one row per device and type."""
+    groups = {}
+    for d in detect:
+        groups.setdefault((d.get('src', ''), d.get('label') or d.get('kind', '').upper()), []).append(d)
+    h = ['<section><h2>Encrypted DNS (DoH/DoT) since the last summary</h2>',
+         '<p class="muted">%d connection%s from %d device%s. Logged only, not blocked.</p>' % (
+             len(detect), '' if len(detect) == 1 else 's', len({k[0] for k in groups}), '' if len({k[0] for k in groups}) == 1 else 's'),
+         '<table class="hits"><tr><th>Device</th><th>Type</th><th>Connections</th><th>Servers</th><th>First</th><th>Last</th></tr>']
+    for (src, lab), ds in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        nm = leases.get(src, {}).get('name')
+        servers = sorted({x.get('dst', '') for x in ds})
+        h.append('<tr><td>%s</td><td>%s</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
+            escape(src + (' (%s)' % nm if nm else '')), escape(lab), len(ds), escape(', '.join(servers)),
+            _t(ds[0]['ts']), _t(ds[-1]['ts'])))
+    h.append('</table></section>')
+    return '\n'.join(h)
 
 
 def render_data(d):
@@ -231,6 +263,10 @@ def render_data(d):
     h = []
     for dev, v in sorted(devs.items(), key=lambda kv: -len(kv[1])):
         h.append(device_block(dev, v, st, opts, notes, trackers, raws))
+    if d.get('detect_all'):
+        h.append(detect_section(d['detect_all'], st['leases']))
+    elif 'detect_all' in d and not devs:
+        h.append('<section><h2>Nothing detected</h2><p>No IDS alerts and no DoH/DoT connections since the last summary.</p></section>')
     h.append('<p class="muted foot">%s. Generated %s. Tracker list: %s.</p>' % (
         escape(d.get('title', '')), _t(d.get('now', 0)), '%d domains, Disconnect tracking protection list, CC BY-NC-SA 4.0' % len(trackers)
         if trackers else 'not loaded'))
@@ -248,12 +284,12 @@ def _write_json(path, obj):
     os.replace(tmp, path)
 
 
-def save(kind, title, evs, st, opts, now):
+def save(kind, title, evs, st, opts, now, detect_all=None):
     os.makedirs(REPORTS, exist_ok=True)
     name = safe_name(kind, now)
-    meta = {'label': label_for(kind if kind in ('summary', 'earlier') else 'device', evs, st), 'ts': now,
+    meta = {'label': label_for(kind if kind in ('summary', 'earlier') else 'device', evs, st, detect_all), 'ts': now,
             'alerts': len(evs), 'devices': sorted({e['dev'] for e in evs}),
-            'data': snapshot(kind, title, evs, st, opts, now)}
+            'data': snapshot(kind, title, evs, st, opts, now, detect_all)}
     _write_json(os.path.join(REPORTS, name[:-5] + '.json'), meta)
     return name
 
