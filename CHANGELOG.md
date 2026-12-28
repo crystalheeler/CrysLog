@@ -1,5 +1,11 @@
 # Changelog
 
+## 1.4.1
+- Reports: the MAC address is in **What happened**, and the separate Devices table is gone.
+- Reports: **Rules** shows the level and the devices instead of the rule number and update date. The rule number is still in the raw log.
+- Daily summary and Alerts reports: the **Encrypted DNS** table is folded away until you open it.
+- App names: duplicates such as "Primevideo" are merged, and names from your own network, certificate and connection checks are listed as background.
+
 ## 1.4.0
 - New **Devices** page: which apps and sites each device looked up, how often and when, per day, also as PDF. Needs the gateway's DNS log. Logs already stored are read once in the background. `activity_days` sets how long it is kept (30; 0 is off).
 - Alerts, reports and notifications name the app or service, such as Zoom or TikTok, or else the site. `show_app` turns it off in notifications and replaces `show_site`.

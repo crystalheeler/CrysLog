@@ -148,33 +148,35 @@ def _apps(g):
 
 
 def _who(dev, leases, notes, ts):
-    return {'t': dev, 'sub': lookup.device_name(dev, leases, notes), 'href': '/d/%s/%s' % (time.strftime('%Y-%m-%d', time.localtime(ts)), dev)}
+    return {'t': dev, 'sub': lookup.device_name(dev, leases, notes) or 'no name', 'href': '/d/%s/%s' % (time.strftime('%Y-%m-%d', time.localtime(ts)), dev)}
 
 
-def _device_rows(evs, leases, notes):
-    rows = []
-    for dev in sorted({e['dev'] for e in evs}, key=lambda d: -sum(1 for e in evs if e['dev'] == d)):
-        le = leases.get(dev) or {}
-        mac = le.get('mac', '')
-        kind = ('private (phone, tablet or laptop)' if lookup.is_random_mac(mac) else 'fixed') if mac else ''
-        seen = '%s to %s' % (_t(le['first'])[5:16], _t(le['last'])[5:16]) if le.get('first') and le.get('last') else 'not in the DHCP log'
-        rows.append([dev, lookup.device_name(dev, leases, notes) or 'no name', {'t': mac or 'unknown', 'sub': kind}, seen,
-                     str(sum(1 for e in evs if e['dev'] == dev))])
-    return rows
+def _mac(dev, leases):
+    mac = (leases.get(dev) or {}).get('mac', '')
+    return {'t': mac or 'unknown', 'sub': ('private' if lookup.is_random_mac(mac) else 'fixed') if mac else '-'}
 
 
-def _rule_rows(evs, notes):
-    rows, seen = [], set()
+def _last_seen(evs):
+    """{device: time of its newest alert}, in the order the devices first appear."""
+    out = {}
+    for e in evs:
+        out[e['dev']] = max(e['ts'], out.get(e['dev'], 0))
+    return out
+
+
+def _rule_rows(evs, leases, notes):
+    rules = {}
     for e in sorted(evs, key=lambda e: e.get('sev') or 9):
-        if e['sid'] in seen:
-            continue
-        seen.add(e['sid'])
-        m = e.get('meta') or {}
+        rules.setdefault(e['sid'], []).append(e)
+    rows = []
+    for sid, es in rules.items():
+        e, m = es[0], es[0].get('meta') or {}
         get = lambda k: ', '.join(map(str, m.get(k) or [])).replace('_', '-')  # noqa: E731
         extra = ['%s: %s' % (t, get(k)) for k, t in (('malware_family', 'Family'), ('attack_target', 'Target')) if get(k) not in ('', 'Any')]
-        rows.append([e['sid'], {'t': e['sig'], 'sub': '; '.join([e.get('cat') or ''] + extra).strip('; ')},
-                     ' '.join(lookup.explain_signature(e['sig'], e['sid'], notes)) or 'No explanation available.',
-                     get('confidence') or (get('confidence_level') + '%' if get('confidence_level') else '-'), get('updated_at') or '-'])
+        rows.append([{'level': lookup.level(e.get('sev'))}, {'t': e['sig'], 'sub': '; '.join([e.get('cat') or ''] + extra).strip('; ')},
+                     {'list': [_who(d, leases, notes, ts) for d, ts in _last_seen(es).items()]},
+                     ' '.join(lookup.explain_signature(e['sig'], sid, notes)) or 'No explanation available.',
+                     get('confidence') or (get('confidence_level') + '%' if get('confidence_level') else '-')])
     return rows
 
 
@@ -193,6 +195,8 @@ def _detect_rows(detect, leases, notes, one_day):
 
 KIND_TITLES = {'summary': 'Daily summary', 'summary-weekly': 'Weekly summary', 'earlier': 'Found in earlier logs',
                'day': 'Alerts today', 'alerts': 'Alerts', 'high': 'High severity alert'}
+# These cover many devices, so their encrypted DNS table is folded away until it is opened.
+FOLDED = {t for k, t in KIND_TITLES.items() if k != 'high'}
 
 
 def blocks(d):
@@ -216,18 +220,17 @@ def blocks(d):
         rows = []
         for g in items(evs):
             main, sub = _where(g, notes, trackers)
-            who = [_who(x, leases, notes, max(e['ts'] for e in g['evs'] if e['dev'] == x)) for x in g['devs']]
-            rows.append([{'level': lookup.level(g['sev'])}, lookup.short_signature(g['sig'], 60), {'list': who}, {'t': main, 'sub': sub}, _apps(g),
+            who = [_who(x, leases, notes, ts) for x, ts in _last_seen(g['evs']).items()]
+            rows.append([{'level': lookup.level(g['sev'])}, lookup.short_signature(g['sig'], 60), {'list': who},
+                         {'list': [_mac(x, leases) for x in g['devs']]}, {'t': main, 'sub': sub}, _apps(g),
                          str(len(g['evs'])), _span(g['evs'][0]['ts'], g['evs'][-1]['ts'], one_day)])
-        out += [('h', 'What happened'), ('table', [('Level', 8), ('Alert', 18), ('Device', 16), ('Where to', 27), ('App or service', 14),
-                                                       ('Hits', 5), ('Time', 12)], rows),
-                ('h', 'Devices'), ('table', [('Address', 13), ('Name', 21), ('MAC', 34), ('On the network', 25), ('Alerts', 7)],
-                                   _device_rows(evs, leases, notes)),
-                ('h', 'Rules'), ('table', [('Rule', 10), ('Full name', 34), ('Meaning', 34), ('Sure', 9), ('Updated', 13)], _rule_rows(evs, notes))]
+        out += [('h', 'What happened'), ('table', [('Level', 8), ('Alert', 15), ('Device', 14), ('MAC', 15), ('Where to', 21), ('App or service', 12),
+                                                   ('Hits', 5), ('Time', 10)], rows),
+                ('h', 'Rules'), ('table', [('Level', 8), ('Rule', 34), ('Device', 14), ('Meaning', 36), ('Sure', 8)], _rule_rows(evs, leases, notes))]
     if every or near:
         out += [('h', 'Encrypted DNS' if every else 'Encrypted DNS close to the alerts'),
-                ('table', [('Device', 13), ('Name', 21), ('Type', 7), ('Count', 7), ('Servers', 34), ('Time', 18)],
-                 _detect_rows(every or near, leases, notes, one_day))]
+                ('fold' if title in FOLDED else 'table', [('Device', 13), ('Name', 21), ('Type', 7), ('Count', 7), ('Servers', 34), ('Time', 18)],
+                 _detect_rows(every or near, leases, notes, one_day), _detect_part(every or near))]
     if not evs and not every:
         out.append(('note', 'Nothing detected: no alerts and no encrypted DNS connections.'))
     if evs:
@@ -273,12 +276,14 @@ def to_html(bl, prefix=''):
             h.append('<h1 class="rt">%s</h1>' % escape(b[1]))
         elif b[0] == 'h':
             h.append('<h2>%s</h2>' % escape(b[1]))
-        elif b[0] == 'table':
+        elif b[0] in ('table', 'fold'):
             total = sum(w for _c, w in b[1])
-            h.append('<div class="wide"><table class="data"><tr>%s</tr>' % ''.join(
-                '<th style="width:%d%%">%s</th>' % (round(100 * w / total), escape(t)) for t, w in b[1]))
+            if b[0] == 'fold':
+                h.append('<details><summary>%s</summary>' % escape(b[3]))
+            h.append('<div class="wide"><table class="data%s"><tr>%s</tr>' % (' broad' if len(b[1]) > 7 else '', ''.join(
+                '<th style="width:%d%%">%s</th>' % (round(100 * w / total), escape(t)) for t, w in b[1])))
             h += ['<tr>%s</tr>' % ''.join('<td>%s</td>' % _cell(c, prefix) for c in row) for row in b[2]]
-            h.append('</table></div>')
+            h.append('</table></div>' + ('</details>' if b[0] == 'fold' else ''))
         elif b[0] == 'raw':
             h.append('<details><summary>%s</summary><pre>%s</pre></details>' % (escape(b[1]), escape(b[2])))
         else:

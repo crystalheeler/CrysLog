@@ -43,7 +43,7 @@ th{background:var(--head);font-weight:600;font-size:12.5px;overflow-wrap:normal}
 table.head{max-width:860px;margin:0 auto}table.head th{width:15%}table.head td{width:35%}
 table.data tr:nth-child(odd) td{background:color-mix(in srgb,var(--box) 96%,var(--text))}
 td small{display:block;color:var(--dim);font-size:12px}
-.wide{overflow-x:auto}.wide table.data{min-width:720px;table-layout:fixed}
+.wide{overflow-x:auto}.wide table.data{min-width:720px;table-layout:fixed}.wide table.broad{min-width:1000px}
 .lv{display:inline-block;min-width:48px;text-align:center;padding:0 6px;border-radius:9px;font-size:12px;font-weight:600}
 .lv.high{background:#c62828;color:#fff}.lv.medium{background:#ffd978;color:#4a3500}.lv.low{background:#cfe3f7;color:#12385c}.lv.quiet{background:#e1e4e8;color:#444}
 .latest{padding-bottom:8px;border-bottom:2px solid #7c4dff}
@@ -57,7 +57,7 @@ background:var(--bg);border-radius:8px;box-shadow:0 10px 40px rgba(0,0,0,.4);z-i
 .mhead{display:flex;justify-content:space-between;align-items:center;gap:12px;padding:6px 12px;border-bottom:1px solid var(--line)}
 .mhead span{display:flex;align-items:center;gap:16px}.x{font-size:26px;line-height:1;text-decoration:none;color:var(--dim)}
 .mbody{overflow-y:auto;padding:0 12px 12px}
-details{border:1px solid var(--line);background:var(--box);margin:0 0 3px;padding:2px 7px}summary{cursor:pointer}
+details{border:1px solid var(--line);background:var(--box);margin:0 0 3px;padding:2px 7px}summary{cursor:pointer}details .wide{margin:4px 0}
 pre{white-space:pre-wrap;word-break:break-all;font-size:11px;line-height:1.3;margin:4px 0}
 .muted{color:var(--dim);margin:4px 0}.foot{font-size:12px;margin-top:8px}
 /* reports saved as finished pages before 1.2.1 */

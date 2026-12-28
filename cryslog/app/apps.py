@@ -18,7 +18,7 @@ import time
 import urllib.request
 
 import lookup
-from common import DATA, log, read_json, write_json
+from common import DATA, LOG_ROOT, log, read_json, write_json
 
 APPS = os.path.join(DATA, 'apps.json')
 OWN = os.path.join(os.path.dirname(os.path.abspath(__file__)), 'apps.txt')
@@ -27,7 +27,9 @@ ADGUARD_URL = 'https://raw.githubusercontent.com/AdguardTeam/HostlistsRegistry/m
 V2FLY_URL = 'https://github.com/v2fly/domain-list-community/releases/latest/download/dlc.dat_plain.yml'
 MAX_BYTES = 20 << 20
 REFRESH_EVERY = 7 * 86400
-FORMAT = 1  # raise when parsing changes, so that lists are fetched again after an update
+FORMAT = 2  # raise when parsing changes, so that lists are fetched again after an update
+
+LOCAL = ('.local', '.lan', '.home', '.internal', '.home.arpa', '.localdomain')
 
 ADS, SYSTEM, CDN = 'Ads and tracking', 'System', 'Content delivery'
 BACKGROUND = (ADS, SYSTEM, CDN)  # traffic that nobody asked for; listed apart
@@ -52,12 +54,13 @@ V2FLY_CATEGORIES = (
     ('category-scholar-!cn', 'Education'), ('category-browser-!cn', 'Software'))
 # talkatone lists the ad companies that the app uses, not the app.
 V2FLY_SKIP = re.compile(r'^(?:category-|geolocation-|tld-)|^(?:cn|private|gfw|greatfire|talkatone)$')
+V2FLY_SYSTEM = re.compile(r'-pki$|^connectivity-check$')
 NAMES = {'aws': 'Amazon Web Services', 'google-deepmind': 'Google AI', 'meta': 'Meta', 'mi': 'Xiaomi', 'hp': 'HP', 'hpe': 'HPE', 'ibm': 'IBM',
          'amd': 'AMD', 'nvidia': 'NVIDIA', 'lg': 'LG', 'imdb': 'IMDb', 'tmdb': 'TMDB', 'tvdb': 'TheTVDB', 'openai': 'OpenAI', 'ikea': 'IKEA', 'dhl': 'DHL',
          'ups': 'UPS', 'digicert': 'DigiCert', 'globalsign': 'GlobalSign', 'wordpress': 'WordPress', 'vk': 'VK', 'qcloud': 'Tencent Cloud',
          'aliyun': 'Alibaba Cloud', 'itunes': 'iTunes', 'msn': 'MSN', 'tplink': 'TP-Link', 'jsdelivr': 'jsDelivr', 'kfc': 'KFC', 'tiktok': 'TikTok', 'bytedance': 'ByteDance',
          'icloud': 'iCloud', 'nytimes': 'The New York Times', 'homedepot': 'Home Depot', 'foxnews': 'Fox News', 'wikimedia': 'Wikipedia', 'jquery': 'jQuery',
-         'sslcom': 'SSL.com', 'pubmatic': 'PubMatic', 'openx': 'OpenX', 'cdn77': 'CDN77'}
+         'sslcom': 'SSL.com', 'pubmatic': 'PubMatic', 'openx': 'OpenX', 'cdn77': 'CDN77', 'primevideo': 'Prime Video'}
 
 
 def pretty(ident):
@@ -126,7 +129,7 @@ def parse_v2fly(text):
         for d in domains:
             if d in cats and cats[d] != ADS:
                 votes[cats[d]] = votes.get(cats[d], 0) + 1
-        usual = max(votes, key=votes.get) if votes and max(votes.values()) * 2 >= len(domains) else ''
+        usual = SYSTEM if V2FLY_SYSTEM.search(ident) else max(votes, key=votes.get) if votes and max(votes.values()) * 2 >= len(domains) else ''
         for d, ads in domains.items():
             if d not in size or len(domains) < size[d]:
                 size[d] = len(domains)
@@ -193,6 +196,7 @@ class Apps:
             mine[d] = [name.strip(), cat.strip()]
         self.sources = [mine, self.own] + [saved[k] for k in ('ai', 'adguard', 'v2fly') if saved.get(k)]
         self.trackers = lookup.load_trackers()
+        self.local = LOCAL + local_domains()
         self.cache = {}
 
     def find(self, name):
@@ -216,11 +220,22 @@ class Apps:
             t = self.trackers.get(suffix)
             if t and not cat and t[1] in ('Advertising', 'Analytics', 'FingerprintingGeneral', 'FingerprintingInvasive', 'Cryptomining', 'EmailAggressive'):
                 cat = ADS
+        if not app and not cat and ('.' not in name or ('.' + name).endswith(self.local)):
+            return 'Local network', SYSTEM
         return app, cat
 
     def label(self, name):
         """'YouTube, Streaming', or '' when the lists don't know the name."""
         return ', '.join(x for x in self.find(name) if x)
+
+
+def local_domains():
+    """The home's own domain, from the names of the log senders: gate.my.house -> .my.house"""
+    try:
+        hosts = [h.lower() for h in os.listdir(LOG_ROOT) if os.path.isdir(os.path.join(LOG_ROOT, h))]
+    except OSError:
+        return ()
+    return tuple('.' + h.split('.', 1)[1] for h in hosts if h.count('.') > 1 and not h.replace('.', '').isdigit())
 
 
 def _mtime(path):

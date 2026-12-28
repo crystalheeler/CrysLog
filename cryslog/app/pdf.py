@@ -261,7 +261,7 @@ def blocks_to_pdf(blocks, title='Report'):
             p.y -= 17
             p.text(SIDE, p.y, b[1], 'F2', 10.5)
             p.y -= 4
-        elif b[0] == 'table':
+        elif b[0] in ('table', 'fold'):  # paper cannot unfold, so the table is always shown
             p.table(b[1], b[2])
         elif b[0] == 'raw':
             p.raw(b[1], b[2])

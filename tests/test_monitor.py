@@ -580,6 +580,30 @@ class MonitorTest(unittest.TestCase):
         w.save(w.t0 + 62, before)  # anything else is saved at once
         self.assertTrue(os.path.exists(watcher.STATE))
 
+    def test_report_tables(self):
+        evs = [{'ts': 1000 + i, 'dev': d, 'other': '198.51.100.7', 'sid': '7', 'sig': 'Some rule', 'sev': 2} for i, d in enumerate(('192.168.50.60', '192.168.50.61'))]
+        dns = [{'ts': 1000, 'kind': 'doh', 'label': 'DoH', 'src': '192.168.50.60', 'dst': '203.0.113.9'}]
+        d = {'heading': 'Alerts today', 'events': evs, 'detect_events': dns, 'now': 2000, 'leases': {'192.168.50.60': {'mac': 'aa:bb:cc:00:00:07', 'name': 'Tablet'}}}
+        bl = report.blocks(d)
+        self.assertEqual([b[1] for b in bl if b[0] == 'h'], ['What happened', 'Rules', 'Encrypted DNS close to the alerts', 'Raw log'])
+        what, rules = [b for b in bl if b[0] == 'table']
+        self.assertEqual([c for c, _w in what[1]], ['Level', 'Alert', 'Device', 'MAC', 'Where to', 'App or service', 'Hits', 'Time'])
+        self.assertEqual([m['t'] for m in what[2][0][3]['list']], ['aa:bb:cc:00:00:07', 'unknown'])
+        self.assertEqual([c for c, _w in rules[1]], ['Level', 'Rule', 'Device', 'Meaning', 'Sure'])
+        self.assertEqual((rules[2][0][0], [x['t'] for x in rules[2][0][2]['list']]), ({'level': 'Medium'}, ['192.168.50.60', '192.168.50.61']))
+        # encrypted DNS is folded on Alerts and summaries, open on the report of one device, and always a table in the PDF
+        folded = '<details><summary>1 DoH connection from 1 device</summary>'
+        for title, fold in (('Alerts today', True), ('Daily summary', True), ('Weekly summary', True), ('High severity alert', False)):
+            self.assertEqual(folded in report.render_data(dict(d, heading=title)), fold)
+        self.assertNotIn(folded, report.render_data(dict(d, heading=None, title='Alerts for device 192.168.50.60 since Sun 08:15')))
+        self.assertTrue(pdf.blocks_to_pdf(bl).startswith(b'%PDF'))
+
+    def test_names_of_the_own_network(self):
+        a = apps.shared()
+        self.assertEqual([a.find(n) for n in ('printer', 'nas.local')], [('Local network', apps.SYSTEM)] * 2)
+        v2 = apps.parse_v2fly('lists:\n  - name: apple-pki\n    rules:\n      - "domain:certs.example"\n  - name: primevideo\n    rules:\n      - "domain:pv.example"\n')
+        self.assertEqual((v2['certs.example'][1], v2['pv.example'][0]), (apps.SYSTEM, 'Prime Video'))
+
     def test_hours_text(self):
         self.assertEqual(activity.hours_text(1 << 0 | 7 << 7 | 1 << 14 | 15 << 20), '0, 7-9, 14, 20-23')
 
