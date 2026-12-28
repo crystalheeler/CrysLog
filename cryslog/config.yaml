@@ -1,5 +1,5 @@
 name: "CrysLog"
-version: "1.3.0"
+version: "1.4.0"
 slug: cryslog
 description: "CrysLog: TLS syslog receiver for gateways and firewalls, with Suricata alert pushes, a daily summary and detailed reports."
 url: "https://github.com/crystalheeler/CrysLog"
@@ -27,7 +27,6 @@ options:
     combine_minutes: 15
     push_threshold: 5
     quiet_hours: 6
-    show_site: false
   summary:
     summary_period: daily
     summary_weekday: monday
@@ -38,6 +37,10 @@ options:
     context_minutes: 15
     tracker_list: true
     tracker_list_url: "https://raw.githubusercontent.com/disconnectme/disconnect-tracking-protection/master/services.json"
+  apps_and_sites:
+    show_app: true
+    app_lists: true
+    activity_days: 30
   network:
     lan_networks: []
     gateway_addresses: []
@@ -53,7 +56,6 @@ schema:
     combine_minutes: int(0,240)
     push_threshold: int(1,1000)
     quiet_hours: int(0,72)
-    show_site: bool
   summary:
     summary_period: list(daily|weekly)
     summary_weekday: list(monday|tuesday|wednesday|thursday|friday|saturday|sunday)
@@ -64,6 +66,10 @@ schema:
     context_minutes: int(1,240)
     tracker_list: bool
     tracker_list_url: url
+  apps_and_sites:
+    show_app: bool
+    app_lists: bool
+    activity_days: int(0,365)
   network:
     lan_networks:
       - str

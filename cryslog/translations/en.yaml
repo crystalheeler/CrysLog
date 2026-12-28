@@ -17,9 +17,6 @@ configuration:
       quiet_hours:
         name: Quiet Hours
         description: "Hours before the same device or high severity alert can sound again."
-      show_site:
-        name: Show the Site
-        description: "Adds the site behind a flagged address, when the DNS log confirms it."
   summary:
     name: Summary
     fields:
@@ -48,6 +45,18 @@ configuration:
         description: "Downloads a list once a day to describe sites. Sites are only checked locally."
       tracker_list_url:
         name: Tracker List Address
+  apps_and_sites:
+    name: Apps and Sites
+    fields:
+      show_app:
+        name: Show App in Notifications
+        description: "Adds the app or site behind an alert, when it is known."
+      app_lists:
+        name: Use App Lists
+        description: "Downloads open lists once a week to name apps. Sites are only checked locally."
+      activity_days:
+        name: Keep Device Activity (days)
+        description: "Which sites each device looked up, for the Devices page. 0 turns it off and deletes it."
   network:
     name: Network
     fields:

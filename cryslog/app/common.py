@@ -25,7 +25,9 @@ DEFAULTS = {
     'quiet_hours': 6,
     'one_per_day': True,
     'combine_minutes': 15,
-    'show_site': False,
+    'show_app': True,
+    'app_lists': True,
+    'activity_days': 30,
     'summary_period': 'daily',
     'summary_weekday': 'monday',
     'summary_hour': 8,
@@ -141,3 +143,12 @@ def call(base, path, body=None, method=None):
 
 def supervisor(path, body=None, method=None):
     return call('http://supervisor', path, body, method)
+
+
+def set_time_zone():
+    """Uses Home Assistant's time zone for this process."""
+    try:
+        os.environ['TZ'] = call('http://supervisor/core/api', '/config')['time_zone']
+        time.tzset()
+    except Exception as e:
+        log('time zone lookup failed: %s' % e)

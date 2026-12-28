@@ -4,6 +4,7 @@ import gzip
 import hashlib
 import json
 import os
+import re
 import shutil
 import sys
 import tempfile
@@ -20,7 +21,11 @@ os.environ.update(SSM_DATA=os.path.join(TMP, 'data'), SSM_CONFIG=os.path.join(TM
 time.tzset()
 sys.path.insert(0, os.path.join(ROOT, 'cryslog', 'app'))
 
+import activity  # noqa: E402
+import apps  # noqa: E402
 import common  # noqa: E402
+import devices  # noqa: E402
+import history  # noqa: E402
 import lookup  # noqa: E402
 import migrate  # noqa: E402
 import names  # noqa: E402
@@ -89,7 +94,7 @@ class MonitorTest(unittest.TestCase):
         day = [p for p in self.pushes if p[0][2] == 'ids-day']
         self.assertEqual(len(day), 1)
         self.assertEqual(day[0][0][0], 'Network alerts today: 1 device')
-        self.assertEqual(day[0][0][1], ['192.168.50.30 (Guest phone): .cc Domain Lookup, Medium'])
+        self.assertEqual(day[0][0][1], ['192.168.50.30 (Guest phone): .cc Domain Lookup, Medium, site: example-ads.cc'])
         self.assertTrue(day[0][0][3].endswith('-day.html'))
         self.assertFalse(day[0][1]['quiet'])
 
@@ -101,7 +106,7 @@ class MonitorTest(unittest.TestCase):
         self.w.summary(now=time.mktime(time.strptime(DAY + ' 08:01', '%Y-%m-%d %H:%M')))
         a, k = [p for p in self.pushes if p[0][2] == 'ids-summary'][-1]
         self.assertEqual(a[0], 'Daily network summary: 1 device')
-        self.assertEqual(a[1], ['192.168.50.30 (Guest phone): .cc Domain Lookup, Medium'])
+        self.assertEqual(a[1], ['192.168.50.30 (Guest phone): .cc Domain Lookup, Medium, site: example-ads.cc'])
         self.assertTrue(a[3].endswith('-summary.html'))
         n = [n for n in report.list_reports() if n.endswith('-summary.html')][0]
         self.assertEqual(report.summary_of(n, report.meta(n)), (
@@ -271,6 +276,11 @@ class MonitorTest(unittest.TestCase):
         name = report.list_reports()[0]
         data = urllib.request.urlopen('http://127.0.0.1:18099/pdf/%s.pdf' % name).read()
         self.assertTrue(data.startswith(b'%PDF-1.4') and data.rstrip().endswith(b'%%EOF'))
+        self.check_script(urllib.request.urlopen('http://127.0.0.1:18099/devices'))
+        self.assertIn('No lookups', urllib.request.urlopen('http://127.0.0.1:18099/d/2030-01-02/192.168.50.30').read().decode())
+        for bad in ('/d/2030-02-31/192.168.50.30', '/d/2030-01-02/%3Cb%3E', '/pdf/d/2030-01-02/192.168.50.30'):
+            with self.assertRaises(urllib.error.HTTPError):
+                urllib.request.urlopen('http://127.0.0.1:18099' + bad)
         with self.assertRaises(urllib.error.HTTPError):
             urllib.request.urlopen('http://127.0.0.1:18099/r/../../etc/passwd')
 
@@ -338,7 +348,8 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(first['title'], 'Network alerts today: 1 device')
         self.assertEqual(first['message'], '192.168.50.60 (Tablet): Poor Reputation IP, Medium')
         self.assertNotIn('alert_once', first['data'])
-        link = first['data']['clickAction']
+        self.assertEqual(first['data']['clickAction'], '/app/abc_cryslog/notifications')  # a tap opens Home Assistant's list
+        link = first['data']['actions'][0]['uri']
         self.assertRegex(link, r'^/app/abc_cryslog/r/\d{8}-\d{6}-day\.html$')
         self.assertIn(link[len('/app/abc_cryslog/r/'):], report.list_reports())
         self.assertIn('[Open full report](%s)' % link, [b for p, b in w.sent if 'persistent' in p][0]['message'])
@@ -351,7 +362,7 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(second['title'], 'Network alerts today: 2 devices')
         self.assertEqual(second['message'], '192.168.50.60 (Tablet), 192.168.50.61: Poor Reputation IP, Medium')
         self.assertTrue(second['data']['alert_once'])
-        self.assertEqual((second['data']['tag'], second['data']['clickAction']), (first['data']['tag'], link))
+        self.assertEqual((second['data']['tag'], second['data']['actions'][0]['uri']), (first['data']['tag'], link))
         html = report.body(link.rsplit('/', 1)[1])
         self.assertIn('192.168.50.61', html)
         # more of the same changes nothing worth sending; the next day starts anew, with sound
@@ -361,7 +372,7 @@ class MonitorTest(unittest.TestCase):
         self.alert(w, '192.168.50.60', 86400, 5)
         w.flush(w.t0 + 86400 + 10)
         self.assertNotIn('alert_once', self.phone(w)[2]['data'])
-        self.assertNotEqual(self.phone(w)[2]['data']['clickAction'], link)
+        self.assertNotEqual(self.phone(w)[2]['data']['actions'][0]['uri'], link)
 
     def test_notification_due_at_midnight_is_not_lost(self):
         w = self.live(notify_service='phone')
@@ -376,7 +387,7 @@ class MonitorTest(unittest.TestCase):
         w.flush(w.t0 + 10)
         p, = self.phone(w)
         self.assertEqual((p['title'], p['message']), ('High severity alert', '192.168.50.60 (Tablet): Malware Server (50% sure), High'))
-        self.assertIn('-high-192.168.50.60.html', p['data']['url'])
+        self.assertIn('-high-192.168.50.60.html', p['data']['actions'][0]['uri'])
         self.alert(w, '192.168.50.60', 60, sev=1)
         w.flush(w.t0 + 70)
         self.assertEqual(len(self.phone(w)), 1)  # quiet_hours for the same rule and device
@@ -397,7 +408,7 @@ class MonitorTest(unittest.TestCase):
 
     # ---------- names ----------
     def test_site_behind_an_address(self):
-        w = self.live(show_site=True)
+        w = self.live()
         answers = {'video.example.net': ['198.51.100.7'], 'other.example.org': ['198.51.100.99']}
         w.resolver.addresses = lambda n, v6=False: answers.get(n, [])
         stamp = time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(w.t0 - 1))
@@ -409,7 +420,7 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(w.st['events'][0]['site'], 'video.example.net')
         self.assertNotIn('site', w.st['events'][5])
         self.assertIn('other.example.org', w.st['events'][5]['near'])
-        self.assertIn('site: video.example.net', w.sent[0][1]['message'])
+        self.assertIn('Medium, site: example.net', w.sent[0][1]['message'])
 
     def test_own_lookups_are_not_alerts(self):
         w = self.live()
@@ -435,9 +446,9 @@ class MonitorTest(unittest.TestCase):
 
     def test_entry_scripts_start_isolated(self):
         import subprocess
-        for name in ('watcher.py', 'server.py', 'render_conf.py', 'migrate.py'):
+        for name in ('watcher.py', 'server.py', 'history.py', 'render_conf.py', 'migrate.py'):
             path = os.path.join(ROOT, 'cryslog', 'app', name)
-            args = [sys.executable, '-I', path, '--check'] if name in ('watcher.py', 'server.py') else [sys.executable, '-I', '-c', 'import ast;ast.parse(open(%r).read())' % path]
+            args = [sys.executable, '-I', path, '--check'] if name in ('watcher.py', 'server.py', 'history.py') else [sys.executable, '-I', '-c', 'import ast;ast.parse(open(%r).read())' % path]
             r = subprocess.run(args, capture_output=True, text=True, cwd='/')
             self.assertEqual(r.returncode, 0, name + ': ' + r.stderr)
 
@@ -446,6 +457,146 @@ class MonitorTest(unittest.TestCase):
             self.assertIn('ingress_port: 8653', f.read())
         with open(os.path.join(ROOT, 'cryslog', 'app', 'server.py')) as f:
             self.assertIn("'SSM_PORT', '8653'", f.read())
+
+    # ---------- apps and activity ----------
+    def test_app_lists(self):
+        ag = apps.parse_adguard({'blocked_services': [{'name': 'Chatter', 'group': 'messenger', 'rules': ['||chatter.example^', '||*bad^']}]})
+        self.assertEqual(ag, {'chatter.example': ['Chatter', 'Messages and calls']})
+        ai = apps.parse_ai('service,host_pattern,role\nBot,*.bot.example,api\nBot,log.bot.example,telemetry\n')
+        self.assertEqual(ai, {'bot.example': ['Bot', 'AI'], 'log.bot.example': ['Bot', apps.ADS]})
+        v2 = apps.parse_v2fly('lists:\n  - name: big-shop\n    length: 2\n    rules:\n      - "domain:shop.example"\n      - "full:ads.shop.example:@ads"\n'
+                              '  - name: category-ecommerce\n    rules:\n      - "domain:shop.example"\n      - "domain:store.example"\n      - "regexp:x"\n')
+        self.assertEqual(v2, {'shop.example': ['Big Shop', 'Shopping'], 'ads.shop.example': ['Big Shop', apps.ADS], 'store.example': ['', 'Shopping']})
+        common.write_json(apps.APPS, {'format': apps.FORMAT, 'lists': {'ai': ai, 'adguard': ag, 'v2fly': v2}})
+        self.addCleanup(os.remove, apps.APPS)
+        a = apps.shared()
+        self.assertEqual(a.find('eu.chatter.example'), ('Chatter', 'Messages and calls'))
+        self.assertEqual(a.find('www.store.example'), ('', 'Shopping'))
+        self.assertEqual(a.find('tracker.example-ads.cc'), ('', apps.ADS))  # from the tracker list
+        self.assertEqual(a.find('nothing.example'), ('', ''))
+        # real apps by name, from CrysLog's own list
+        self.assertEqual([a.find(n)[0] for n in ('us04web.zoom.us', 'api16-normal.tiktokv.com', 'i.ytimg.com', 'web.whatsapp.com')],
+                         ['Zoom', 'TikTok', 'YouTube', 'WhatsApp'])
+        self.assertEqual([report.app_or_site(n) for n in ('us04web.zoom.us', 'a.fastly.net', 'x.y.example')],
+                         ['app: Zoom', 'service: Fastly', 'site: y.example'])
+
+    def test_app_list_download(self):
+        self.addCleanup(setattr, apps, '_fetch', apps._fetch)
+        self.addCleanup(lambda: os.path.exists(apps.APPS) and os.remove(apps.APPS))
+        asked = []
+
+        def fetch(url):
+            asked.append(url)
+            if url == apps.V2FLY_URL:
+                raise OSError('offline')
+            return 'service,host_pattern,role\nBot,*.bot.example,api\n' if url == apps.AI_URL else json.dumps(
+                {'blocked_services': [{'name': 'Chatter', 'group': 'x', 'rules': ['||chatter.example^']}]})
+        apps._fetch = fetch
+        self.assertFalse(apps.refresh({'app_lists': False}, 1000))
+        self.assertTrue(apps.refresh({}, 1000))
+        self.assertFalse(apps.refresh({}, 1000 + 3600))
+        self.assertTrue(apps.refresh({}, 1000 + 7 * 3600))  # one list failed: again after 6 hours
+        self.assertEqual(len(asked), 6)
+        self.assertEqual(sorted(common.read_json(apps.APPS, {})['lists']), ['adguard', 'ai'])
+
+    def dns(self, w, dev, name, at, kind='A'):
+        return '%s gw unbound[9]: [9:0] query: %s %s. %s IN' % (time.strftime('%Y-%m-%dT%H:%M:%S+00:00', time.gmtime(w.t0 + at)), dev, name, kind)
+
+    def folder(self, day, name='unbound.log'):
+        d = os.path.join(common.LOG_ROOT, 'dnsgw', day)
+        os.makedirs(d, exist_ok=True)
+        return os.path.join(d, name)
+
+    def test_lookups_are_counted_once(self):
+        """Lines before the watcher started belong to history.py, later ones to the watcher, across midnight too."""
+        activity.remove()
+        self.addCleanup(activity.remove)
+        self.addCleanup(shutil.rmtree, os.path.join(common.LOG_ROOT, 'dnsgw'), True)
+        self.addCleanup(setattr, watcher, 'STATE', watcher.STATE)
+        watcher.STATE = os.path.join(TMP, 'other-state.json')
+        w = self.live()
+        w.st['tails'] = {}
+        w.summary = lambda now: None
+        dev = '192.168.50.60'
+        with open(self.folder('2030-03-05', 'dhcpd.log'), 'w') as f:
+            f.write('2030-03-05T05:00:00+00:00 gw dhcpd[3]: DHCPACK on %s to 00:11:22:33:44:55 (Old-name) via igc1\n' % dev)
+        with gzip.open(self.folder('2030-03-04') + '.gz', 'wt') as f:
+            f.write(self.dns(w, dev, 'a.zoom.us', -86400) + '\n' + self.dns(w, '203.0.113.5', 'not-local.example', -86400) + '\n')
+        today = self.folder('2030-03-05')
+        with open(today, 'w') as f:
+            f.write('\n'.join([self.dns(w, dev, 'a.zoom.us', -60), self.dns(w, dev, 'a.zoom.us', -60, 'HTTPS'), self.dns(w, dev, '1.0.0.10.in-addr.arpa', -50)]) + '\n')
+        w.start_activity()
+        before = w.state()
+        w.step(w.t0)
+        w.save(w.t0, before)
+        with open(today, 'a') as f:
+            f.write(self.dns(w, dev, 'a.zoom.us', 5) + '\n' + self.dns(w, dev, 'news.example', 7200) + '\n')
+        w.step(w.t0 + 7205)
+        with open(self.folder('2030-03-06'), 'w') as f:
+            f.write(self.dns(w, dev, 'news.example', 86400) + '\n')
+        before = w.state()
+        w.step(w.t0 + 86400)
+        w.save(w.t0 + 86400, before)
+        db = activity.connect()
+        self.addCleanup(db.close)
+        net = common.Net(OPTS)
+        live = {r[0]: r[1:] for r in db.execute('SELECT path, live_from, done FROM files')}
+        self.assertEqual(live[self.folder('2030-03-06')], (0, 1))
+        self.assertGreater(live[today][0], 0)
+        history.read_file(db, today, live[today][0], net)
+        history.read_file(db, self.folder('2030-03-04'), None, net)
+        self.assertEqual(activity.days(db), ['2030-03-06', '2030-03-05', '2030-03-04'])
+        rows = {r[1]: r[2:] for r in activity.names(db, '2030-03-05', dev)}
+        t0 = int(w.t0)
+        self.assertEqual(rows, {'a.zoom.us': (2, t0 - 60, t0 + 5, 1 << 9 | 1 << 10), 'news.example': (1, t0 + 7200, t0 + 7200, 1 << 12)})
+        self.assertEqual([r[0] for r in activity.names(db, '2030-03-04')], [dev])
+        self.assertEqual(activity.who(db, '2030-03-05')[dev], ('00:11:22:33:44:55', 'Old-name'))
+        # what the pages show
+        page = report.to_html(devices.day_blocks(db, '2030-03-05'), '/api/hassio_ingress/x')
+        self.assertIn('<a href="/api/hassio_ingress/x/d/2030-03-05/%s">Old-name</a>' % dev, page)
+        self.assertIn('Zoom, news.example', page)
+        bl = devices.device_blocks(db, '2030-03-05', dev)
+        self.assertIn(['Zoom', 'Messages and calls', '2', '09:59', '10:00', '9-10', 'a.zoom.us'], [r for b in bl if b[0] == 'table' for r in b[2]])
+        self.assertTrue(pdf.blocks_to_pdf(devices.device_blocks(db, '2030-03-05', dev, full=False)).startswith(b'%PDF'))
+        self.assertIn('No lookups', report.to_html(devices.device_blocks(db, '2030-03-05', '192.168.50.99')))
+        activity.prune(db, 1, w.t0 + 86400)
+        self.assertEqual(activity.days(db), ['2030-03-06', '2030-03-05'])
+
+    def test_lookups_alone_do_not_wear_the_card(self):
+        self.addCleanup(setattr, watcher, 'STATE', watcher.STATE)
+        watcher.STATE = os.path.join(TMP, 'quiet-state.json')
+        w = self.live()
+        w.st['tails']['h|names|unbound.log'] = {'file': 'x', 'pos': 1}
+        w.save(w.t0, w.state())
+        for at, writes in ((5, False), (55, False), (61, True)):
+            os.remove(watcher.STATE) if os.path.exists(watcher.STATE) else None
+            before = w.state()
+            w.st['tails']['h|names|unbound.log']['pos'] += 100
+            w.save(w.t0 + at, before)
+            self.assertEqual(os.path.exists(watcher.STATE), writes)
+        os.remove(watcher.STATE)
+        before = w.state()
+        w.st['leases']['192.168.50.61'] = {}
+        w.save(w.t0 + 62, before)  # anything else is saved at once
+        self.assertTrue(os.path.exists(watcher.STATE))
+
+    def test_hours_text(self):
+        self.assertEqual(activity.hours_text(1 << 0 | 7 << 7 | 1 << 14 | 15 << 20), '0, 7-9, 14, 20-23')
+
+    def test_old_report_title_is_whole(self):
+        head = report.blocks({'title': 'Alerts for 192.168.50.60 since Sun 08:15', 'events': [], 'now': 1000})[0]
+        self.assertEqual(head[1], 'Alerts for 192.168.50.60 since Sun 08:15')
+        self.assertEqual(report.blocks({'title': 'Daily summary: Sat 08:00 to Sun 08:00', 'events': [], 'now': 1000})[0][1], 'Daily summary')
+
+    def test_config_has_every_option(self):
+        """Every option in config.yaml has a default and a translation. Plain text checks: no YAML parser here."""
+        with open(os.path.join(ROOT, 'cryslog', 'config.yaml')) as f:
+            schema = f.read().split('\nschema:\n')[1]
+        with open(os.path.join(ROOT, 'cryslog', 'translations', 'en.yaml')) as f:
+            texts = f.read()
+        for k in set(re.findall(r'^    ([a-z_]+):', schema, re.M)) - {'kind', 'label'}:
+            self.assertIn(k, common.DEFAULTS)
+            self.assertIn('      %s:\n        name: ' % k, texts)
 
     def test_random_mac(self):
         self.assertTrue(lookup.is_random_mac('aa:bb:cc:00:00:01'))

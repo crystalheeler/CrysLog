@@ -6,7 +6,8 @@
   itself without sound. Without it, devices within combine_minutes share a notification, followed by
   quiet_hours of silence for those devices. Severity 1 always gets its own notification right away.
   Every notification links to its own report. One summary each day (or week, summary_period).
-- The gateway's DNS log (unbound.log or dnsmasq.log): the name behind a flagged address (names.py).
+- The gateway's DNS log (unbound.log or dnsmasq.log): the name behind a flagged address (names.py)
+  and which sites each device looked up (activity.py).
 - pf filterlog lines whose rule id is listed in detect_rules: counted as DoH / DoT
   connections for the summary and shown on detail reports when they come from the same
   device near the time of an alert.
@@ -23,10 +24,12 @@ import re
 import time
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves the script folder out
+import activity
+import apps
 import lookup
 import names
 import report
-from common import LOG_ROOT, REPORTS, STATE, Net, call, hm, load_options, log, parse_ts, read_json, supervisor, write_json
+from common import LOG_ROOT, REPORTS, STATE, Net, call, hm, load_options, log, parse_ts, read_json, set_time_zone, supervisor, write_json
 
 API = 'http://supervisor/core/api'
 READ_CAP = 8 << 20
@@ -34,12 +37,22 @@ KEEP_EVENTS = 5000
 KEEP_SECONDS = {'events': 14 * 86400, 'detect_events': 3 * 86400}
 SETTLE = 6  # seconds the DNS log gets to arrive before an alert is matched with it
 MAX_LINES = 6
+SAVE_EVERY = 60  # seconds between saves when only lookups came in
 DHCP_LOGS = ('dhcpd.log', 'kea-dhcp4.log', 'dnsmasq-dhcp.log', 'dnsmasq.log')
 DNS_LOGS = ('unbound.log', 'dnsmasq.log')
 
 RE_ISC = re.compile(r'DHCPACK (?:on|to) (\S+) to ([0-9a-fA-F:]{17})(?: \(([^)]*)\))?')
 RE_DNSMASQ = re.compile(r'DHCPACK\([^)]*\) (\S+) ([0-9a-fA-F:]{17})(?: (\S+))?')
 RE_KEA = re.compile(r'DHCP4_LEASE_ALLOC .*?hwtype=\d+ ([0-9a-fA-F:]{17}).*?lease (\S+) has been allocated')
+
+
+def parse_dhcp(line):
+    """(address, mac, name) from a DHCP log line, or Nones."""
+    m = RE_ISC.search(line) or RE_DNSMASQ.search(line)
+    if m:
+        return m.group(1), m.group(2), m.group(3)
+    m = RE_KEA.search(line)
+    return (m.group(2), m.group(1), None) if m else (None, None, None)
 
 
 class Watcher:
@@ -66,6 +79,10 @@ class Watcher:
         self.resolver = names.Resolver(gws[0].strip()) if gws else None
         self.own = self.resolver.own_address() if self.resolver else ''
         self.waiting = []  # (time, alert) still to be matched with the DNS log
+        self.counter = self.db = None  # lookups per device, see start_activity()
+        self.saved = 0
+        if self.own and not self.st['leases'].get(self.own, {}).get('name'):
+            self.st['leases'].setdefault(self.own, {})['name'] = 'Home Assistant'
         self.urgent = []   # (time, device, rule) of severity 1 alerts to send
 
     # ---------- notifications ----------
@@ -75,7 +92,9 @@ class Watcher:
         link = self.panel_path + ('/r/' + name if name else '') if self.panel_path else ''
         data = {'tag': tag, 'group': 'network-security', 'channel': 'Network security'}
         if link:
-            data.update(url=link, clickAction=link, actions=[{'action': 'URI', 'title': 'Open full report', 'uri': link}])
+            # A tap opens Home Assistant's notifications panel (see server.py); the button opens the report.
+            tap = self.panel_path + '/notifications'
+            data.update(url=tap, clickAction=tap, actions=[{'action': 'URI', 'title': 'Open full report', 'uri': link}])
         if quiet:
             data.update(alert_once=True, channel='Network security updates', importance='low', push={'interruption-level': 'passive'})
         if high:
@@ -91,14 +110,16 @@ class Watcher:
             log('PUSH FAILED %s: %s' % (title, e))
 
     def lines_for(self, evs):
-        """One line per group of devices: address and name, what, level (and the confirmed site)."""
+        """One line per group of devices: address and name, what, level, and the app or site when known."""
         leases, notes = self.st['leases'], lookup.load_notes()
         groups = {}
         for g in report.items(evs):
-            what = groups.setdefault(tuple(sorted(g['devs'])), {'sev': g['sev'] or 9, 'sigs': [], 'sites': []})
+            what = groups.setdefault(tuple(sorted(g['devs'])), {'sev': g['sev'] or 9, 'sigs': [], 'apps': []})
             what['sev'] = min(what['sev'], g['sev'] or 9)
-            for k, vals in (('sigs', [lookup.short_signature(g['sig'])]), ('sites', g['sites'] or [])):
-                what[k] += [v for v in vals if v not in what[k]]
+            for k, vals in (('sigs', [lookup.short_signature(g['sig'])]), ('apps', [report.app_or_site(h) for h in g['hosts'] + g['sites']])):
+                for v in vals:
+                    if v not in what[k]:
+                        what[k].append(v)
         out = []
         for devs, w in sorted(groups.items(), key=lambda kv: kv[1]['sev']):
             who = []
@@ -107,8 +128,8 @@ class Watcher:
                 who.append('%s (%s)' % (d, n) if n else d)
             line = '%s: %s, %s' % (', '.join(who), ', '.join(w['sigs'][:3]) + (' and %d more' % (len(w['sigs']) - 3) if len(w['sigs']) > 3 else ''),
                                    lookup.level(w['sev']))
-            if self.opts.get('show_site') and w['sites']:
-                line += ', site: ' + ', '.join(w['sites'][:2])
+            if self.opts.get('show_app', True) and w['apps']:
+                line += ', ' + ', '.join(w['apps'][:2]) + (' and %d more' % (len(w['apps']) - 2) if len(w['apps']) > 2 else '')
             out.append(line)
         if len(out) > MAX_LINES:
             out = out[:MAX_LINES] + ['%d more in the report' % (len(out) - MAX_LINES)]
@@ -179,11 +200,24 @@ class Watcher:
             self.st['pending'] = {}
 
     # ---------- which site ----------
+    def start_activity(self):
+        """Counts each device's lookups from now on; history.py adds the stored logs."""
+        if int(self.opts.get('activity_days', 30)):
+            self.db, self.counter = activity.connect(), activity.Counter()
+        else:
+            activity.remove()
+            self.st.pop('counted', None)
+
     def on_dns(self, line, path, off, now=None):
         hit = names.parse_query(line)
-        if not hit or hit[0] == self.own or not self.net.is_local(hit[0]):
+        if not hit or not self.net.is_local(hit[0]):
             return
-        self.lookups.add(hit[0], hit[1], parse_ts(line.split(' ', 1)[0]) or now or time.time())
+        ts = parse_ts(line.split(' ', 1)[0]) or now or time.time()
+        if hit[0] == self.own and self.resolver.asked_recently(hit[1], ts):
+            return
+        self.lookups.add(hit[0], hit[1], ts)
+        if self.counter and not hit[1].endswith('.arpa'):
+            self.counter.add(hit[0], hit[1], ts)
         what = names.device_hint(hit[1])
         le = self.st['leases'].get(hit[0])
         if what and le and le.get('hint') != what:
@@ -211,9 +245,9 @@ class Watcher:
             out[path.split(os.sep)[-3]] = path
         return out
 
-    def tail(self, key, path, handler, now, backfill=False, recent_only=False):
+    def tail(self, key, path, handler, now, backfill=False):
         """Feeds complete new lines to handler(line, path, offset, now). Follows day rollover.
-        recent_only skips to the last READ_CAP bytes after a long stop; old DNS lookups are no use."""
+        backfill starts up to READ_CAP bytes before the end of a file that was not followed yet."""
         t = self.st['tails'].get(key)
         if t is None:
             try:
@@ -221,14 +255,13 @@ class Watcher:
             except OSError:
                 return
             t = self.st['tails'][key] = {'file': path, 'pos': max(0, size - READ_CAP) if backfill else size}
+            self.saved = 0
             log('following %s from byte %d' % (path, t['pos']))
         if t['file'] != path:
             while self._read(t, handler, now):
                 pass
             log('day rollover: %s -> %s' % (t['file'], path))
             t['file'], t['pos'] = path, 0
-        if recent_only and os.path.exists(path):
-            t['pos'] = max(t['pos'], os.path.getsize(path) - READ_CAP)
         while self._read(t, handler, now):
             pass
 
@@ -342,18 +375,7 @@ class Watcher:
 
     # ---------- DHCP ----------
     def on_dhcp(self, line, path, off, now=None):
-        ip = mac = name = None
-        m = RE_ISC.search(line)
-        if m:
-            ip, mac, name = m.group(1), m.group(2), m.group(3)
-        else:
-            m = RE_DNSMASQ.search(line)
-            if m:
-                ip, mac, name = m.group(1), m.group(2), m.group(3)
-            else:
-                m = RE_KEA.search(line)
-                if m:
-                    mac, ip = m.group(1), m.group(2)
+        ip, mac, name = parse_dhcp(line)
         if not ip:
             return
         ts = parse_ts(line.split(' ', 1)[0]) or now or time.time()
@@ -367,6 +389,8 @@ class Watcher:
         if name:
             le['name'] = name
         le['last'] = ts
+        if self.counter:
+            self.counter.seen(ip, le['mac'], le.get('name'), ts)
         if le.get('name') or le.get('hint'):
             self.st.setdefault('names', {})[le['mac']] = {k: le[k] for k in ('name', 'hint') if le.get(k)}
 
@@ -485,13 +509,49 @@ class Watcher:
             evs = [e for e in self.st[k] if e.get('ts', 0) >= keep_from]
             self.st[k] = evs[-KEEP_EVENTS:]
         self.lookups.prune(now)
+        if self.db:
+            activity.prune(self.db, int(self.opts.get('activity_days', 30)), now)
         report.prune(int(self.opts.get('report_retention_days', 30)), now)
+
+    def followed(self, path, pos):
+        """Notes once from where path was counted. A file that was already followed by 1.3.0, or that
+        existed at the first start, is counted from pos; a file of a new day from its beginning."""
+        seen = self.st.setdefault('counted', {})
+        host_name = path.split(os.sep)[-3] + '|' + os.path.basename(path)
+        if seen.get(host_name) != path:
+            first = host_name not in seen
+            if first:
+                self.counter.rows.clear()  # lines before pos belong to history.py
+            activity.follow(self.db, path, pos if first else 0)
+            self.db.commit()
+            seen[host_name] = path
+
+    def save(self, now, before):
+        """Saves what changed. New lookups alone are saved once a minute, to spare the SD card."""
+        if self.state() == before and now - self.saved < SAVE_EVERY:
+            return
+        if self.db:
+            try:
+                self.counter.flush(self.db)
+                self.db.commit()
+            except Exception as e:
+                self.db.rollback()
+                log('could not save lookups: %s' % e)
+        write_json(STATE, self.st)
+        self.saved = now
+
+    def state(self):
+        """The state without the read positions of the DNS logs, to see whether anything else changed."""
+        return json.dumps(dict(self.st, tails={k: v for k, v in self.st['tails'].items() if '|names|' not in k}), sort_keys=True)
 
     def step(self, now=None):
         now = now or time.time()
         for name in DNS_LOGS:  # first, so the names are known when an alert arrives
             for host, path in self.latest_files(name).items():
-                self.tail('%s|names|%s' % (host, name), path, self.on_dns, now, recent_only=True)
+                key = '%s|names|%s' % (host, name)
+                self.tail(key, path, self.on_dns, now)
+                if self.db and key in self.st['tails']:
+                    self.followed(path, self.st['tails'][key]['pos'])
         for host, path in self.latest_files('suricata.log').items():
             self.tail(host + '|suricata', path, self.on_suricata, now)
         if self.rules:
@@ -561,11 +621,7 @@ def first_start_sidebar(info):
 def main():
     opts = load_options()
     w = Watcher(opts)
-    try:
-        os.environ['TZ'] = call(API, '/config')['time_zone']
-        time.tzset()
-    except Exception as e:
-        log('time zone lookup failed: %s' % e)
+    set_time_zone()
     try:
         info = supervisor('/addons/self/info')['data']
         w.panel_path = '/app/' + info['slug']
@@ -588,17 +644,18 @@ def main():
         opts.get('notify_service') or '(none, HA notifications only)',
         ', '.join(opts.get('lan_networks') or []) or 'private ranges', ', '.join(opts.get('gateway_addresses') or []) or 'none',
         len(w.rules), w.panel_path or 'not linked'))
+    w.start_activity()
     last_prune = 0
     while True:
         now = time.time()
-        before = json.dumps(w.st, sort_keys=True)
+        before = w.state()
         if now - last_prune > 3600:
             lookup.refresh_trackers(opts, now)
+            apps.refresh(opts, now)
             w.prune(now)
             last_prune = now
         w.step(now)
-        if json.dumps(w.st, sort_keys=True) != before:
-            write_json(STATE, w.st)
+        w.save(now, before)
         time.sleep(5)
 
 

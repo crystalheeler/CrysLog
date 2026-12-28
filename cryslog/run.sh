@@ -15,4 +15,5 @@ echo "log retention: $RETENTION days"
 done ) &
 ( while true; do python3 -I -u /app/watcher.py; echo "watcher exited, restarting in 10 s"; sleep 10; done ) >> "$LOG_ROOT/security_watcher.log" 2>&1 &
 ( while true; do python3 -I -u /app/server.py; echo "report server exited, restarting in 10 s"; sleep 10; done ) >> "$LOG_ROOT/security_watcher.log" 2>&1 &
+( nice -n 19 python3 -I -u /app/history.py ) >> "$LOG_ROOT/security_watcher.log" 2>&1 &
 exec syslog-ng -F --no-caps -f /etc/syslog-ng/syslog-ng.conf

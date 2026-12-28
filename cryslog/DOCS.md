@@ -9,7 +9,7 @@ and turns Suricata IDS alerts into Home Assistant notifications, a daily summary
 |---|---|
 | Receiving and storing logs | Any device that sends syslog over TLS (RFC 5424) |
 | Alert pushes, summary, detail reports | Suricata EVE JSON alerts in the `suricata` program log (OPNsense, pfSense with Suricata, any Suricata host) |
-| Site names behind flagged addresses | DNS query log from Unbound or dnsmasq |
+| App and site names, Devices page | DNS query log from Unbound or dnsmasq |
 | DoH / DoT sections | pf `filterlog` lines (OPNsense, pfSense) and the rule ids listed in `detect_rules` |
 | Device names | DHCP logs from ISC dhcpd, Kea or dnsmasq; or MAC names in `notes.json` |
 
@@ -32,7 +32,6 @@ The Configuration tab groups the options into sections. Settings of 1.2.6 and ol
 | | `combine_minutes` | Alerts within this many minutes go into one notification or update (default 15). |
 | | `push_threshold` | Alerts a device needs before it is included (default 5). High severity does not wait for this. |
 | | `quiet_hours` | Hours before the same high severity rule on the same device can notify again. With `one_per_day` off, also the silence per device. |
-| | `show_site` | Adds the confirmed site behind a flagged address to the notification (default off). Reports always show it. |
 | Summary | `summary_period` | `daily` (default) or `weekly`. A report is saved when there was activity (IDS alerts or DoH/DoT); nothing on a quiet day or week. |
 | | `summary_weekday` | Day of the weekly summary (default `monday`). |
 | | `summary_hour` | Local hour of the summary. |
@@ -41,6 +40,9 @@ The Configuration tab groups the options into sections. Settings of 1.2.6 and ol
 | | `context_minutes` | DoH/DoT hits from the same device within this many minutes of its alerts are shown on its report. |
 | | `tracker_list` | Download a tracker list once a day to describe domains. Domains are only checked locally. |
 | | `tracker_list_url` | HTTPS URL of a list in Disconnect `services.json` format. |
+| Apps and sites | `show_app` | Adds the app or site behind an alert to the notification, when it is known (default on). Reports always show it. |
+| | `app_lists` | Download open lists once a week to name apps and services (default on). Without them CrysLog uses its own shorter list. |
+| | `activity_days` | Days to keep which sites each device looked up, for the Devices page (default 30). `0` turns it off and deletes what was kept. |
 | Network | `lan_networks` | Your local networks (CIDR). Empty means all private address ranges. |
 | | `gateway_addresses` | Addresses of the gateway itself, so it is never reported as the device. The first is asked for site names. |
 | Log receiver | `listen_port` | TLS syslog port (default 6514). |
@@ -51,20 +53,40 @@ The Configuration tab groups the options into sections. Settings of 1.2.6 and ol
 ## Notifications
 
 A notification has one line per device: address and name, what was found, and the level (High, Medium, Low), such as
-`192.168.1.20 (iPhone): Poor Reputation IP, Medium`. Devices flagged for the same thing share a line. Every notification
-opens its own report; the notification of the day opens one report for the whole day, with every device in it.
+`192.168.1.20 (iPhone): Poor Reputation IP, Medium, app: YouTube`. Devices flagged for the same thing share a line.
+
+Tapping it on the phone opens Home Assistant's notifications panel. There, and on the **Open full report** button of the phone
+notification, a link opens its own report; the one of the day covers the whole day, with every device in it.
 
 ## Which site was it?
 
 Many alerts only name an address. When the gateway also sends its DNS log (Unbound with **Log Queries**, or dnsmasq),
 CrysLog knows which names the device just asked for, asks your gateway for their addresses, and shows the name that has the
 flagged address. If none matches, the report lists the last names as "not confirmed". Devices that use their own encrypted
-DNS stay unnamed. The names are asked at your own gateway only, and lookups are kept in memory for minutes, not saved.
+DNS stay unnamed. The names are asked at your own gateway only.
+
+## Apps and the Devices page
+
+**Devices** (top right) lists every device of a day with the apps and sites it used most. Click one for all of them: category,
+number of lookups, first and last time and the hours of the day. Ads, system services and content delivery are listed apart.
+At the first start CrysLog also reads the DNS logs already stored, newest day first, slowly and in the background.
+
+An app is recognized by the names it looks up, so Zoom or TikTok show up by name, but not which program on the device asked:
+other apps can use the same service. A site without a known app is shown by its domain. Lookups inside a VPN, a private relay
+or a device's own encrypted DNS never reach the gateway and are missing.
+
+Add your own apps under `apps` in the notes file, as `"domain": "App, Category"`. They go before every list, and also rename
+what is already on the Devices page.
+
+App names come from CrysLog's own list and from [AdGuard HostlistsRegistry](https://github.com/AdguardTeam/HostlistsRegistry) (GPL-3.0),
+[v2fly domain-list-community](https://github.com/v2fly/domain-list-community) (MIT) and
+[ai-service-indicators](https://github.com/synapticcybersecurity/ai-service-indicators) by Synaptic Cybersecurity (CC BY 4.0).
+Your install downloads them itself; they are not part of CrysLog.
 
 ## Reports
 
 CrysLog turns on **Show in sidebar** the first time it starts. If you turn it off later, it stays off. Open **CrysLog** in
-the sidebar, or tap a notification.
+the sidebar, or follow the link in a notification.
 
 - **Latest** shows the 5 newest reports with their level. Click one to show it below the table. Each row has a PDF download.
 - **History** (top right) lists every report kept (`report_retention_days`). Click one to open it in a window with a
@@ -81,7 +103,8 @@ with alerts ("Found in earlier logs"), without sending notifications.
 {
   "domains": {"example-tracker.com": "Ad-tracking company; harmless but noisy."},
   "signatures": {"2027758": "Lookups under .cc; check the domain."},
-  "devices": {"00:11:22:33:44:55": "Living-room TV"}
+  "devices": {"00:11:22:33:44:55": "Living-room TV"},
+  "apps": {"example.com": "Example app, Streaming"}
 }
 ```
 
@@ -89,5 +112,6 @@ with alerts ("Found in earlier logs"), without sending notifications.
 
 - TLS with client-certificate verification is always on; certificates never enter the image or the repository.
 - Reports are served only to the Supervisor's ingress proxy, so a Home Assistant login is required. The pages contain one small
-  script, which opens the report a link asked for; the Content-Security-Policy allows no other.
-- No ports are opened beyond the syslog listener. The only request to the internet is the optional daily tracker-list download over HTTPS.
+  script, which opens the report or the notifications panel a link asked for; the Content-Security-Policy allows no other.
+- No ports are opened beyond the syslog listener. The only requests to the internet are the optional list downloads over HTTPS:
+  the tracker list once a day and the app lists once a week. No device, address or site name is ever sent out.

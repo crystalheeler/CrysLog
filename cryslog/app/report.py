@@ -12,6 +12,7 @@ import re
 import time
 from html import escape
 
+import apps
 import lookup
 from common import REPORTS
 
@@ -70,13 +71,6 @@ def _span(a, b, day_only):
     return '%s to %s' % (x, y)
 
 
-def _base(host):
-    """The registered part of a name, good enough for grouping (a.b.example.com -> example.com)."""
-    p = host.split('.')
-    n = 3 if len(p) > 2 and len(p[-1]) == 2 and len(p[-2]) <= 3 else 2
-    return '.'.join(p[-n:])
-
-
 def _hosts(e):
     return [q.partition(' (')[0] for q in (e.get('q') or '').split(', ') if q]
 
@@ -87,13 +81,15 @@ def items(evs):
     out = {}
     for e in evs:
         hosts = _hosts(e)
-        key = (e['sid'], _base(hosts[0]) if hosts else e.get('other', ''))
+        key = (e['sid'], apps.base(hosts[0]) if hosts else e.get('other', ''))
         g = out.setdefault(key, {'sid': e['sid'], 'sig': e['sig'], 'sev': e.get('sev'), 'evs': [], 'hosts': [], 'devs': [],
                                  'others': [], 'sites': [], 'near': []})
         g['evs'].append(e)
         for k, vals in (('hosts', hosts), ('devs', [e['dev']]), ('others', [e.get('other', '')]),
                         ('sites', [e.get('site')]), ('near', e.get('near') or [])):
-            g[k] += [v for v in vals if v and v not in g[k]]
+            for v in vals:
+                if v and v not in g[k]:
+                    g[k].append(v)
     return sorted(out.values(), key=lambda g: (g['sev'] or 9, -len(g['evs']), g['evs'][0]['ts']))
 
 
@@ -107,7 +103,7 @@ def _where(g, notes, trackers):
     e = g['evs'][0]
     port = 'port %s' % e['port'] if e.get('port') else ''
     if g['hosts']:
-        main = g['hosts'][0] if len(g['hosts']) == 1 else '%s (%d names)' % (_base(g['hosts'][0]), len(g['hosts']))
+        main = g['hosts'][0] if len(g['hosts']) == 1 else '%s (%d names)' % (apps.base(g['hosts'][0]), len(g['hosts']))
         desc = []
         for h in g['hosts']:
             desc += [d.rstrip('.') for d in lookup.describe_domain(h, notes, trackers) if d.rstrip('.') not in desc]
@@ -128,9 +124,31 @@ def _where(g, notes, trackers):
     return main, '; '.join(sub)
 
 
-def _who(dev, leases, notes):
-    name = lookup.device_name(dev, leases, notes)
-    return {'t': dev, 'sub': name} if name else dev
+def app_or_site(host):
+    """For notifications: 'app: YouTube', 'service: Akamai' for things no person opens, or 'site: example.com'."""
+    app, cat = apps.shared().find(host)
+    if not app:
+        return 'site: ' + apps.base(host)
+    return ('service: ' if cat in apps.BACKGROUND else 'app: ') + app
+
+
+def _apps(g):
+    """The apps or services behind an item. Names that were only looked up just before are marked as a guess."""
+    known, sure = apps.shared(), g['hosts'] or g['sites']
+    out = {}
+    for h in sure or g['near']:
+        app, cat = known.find(h)
+        if sure or cat not in apps.BACKGROUND:
+            out.setdefault(app or apps.base(h), cat)
+    if not out:
+        return 'unknown'
+    if not sure:
+        return {'t': 'maybe ' + ' or '.join(list(out)[:3]), 'sub': 'looked up just before'}
+    return {'list': [{'t': t, 'sub': c} for t, c in list(out.items())[:4]]}
+
+
+def _who(dev, leases, notes, ts):
+    return {'t': dev, 'sub': lookup.device_name(dev, leases, notes), 'href': '/d/%s/%s' % (time.strftime('%Y-%m-%d', time.localtime(ts)), dev)}
 
 
 def _device_rows(evs, leases, notes):
@@ -186,7 +204,7 @@ def blocks(d):
     times = [e['ts'] for e in evs] + [x['ts'] for x in every]
     since, until = d.get('since') or min(times, default=d.get('now', 0)), d.get('now', 0)
     one_day = len({time.localtime(t)[:3] for t in times}) <= 1
-    title = d.get('heading') or d.get('title', '').split(':')[0] or 'Report'
+    title = d.get('heading') or d.get('title', '').split(': ')[0] or 'Report'
     n_dev, blocked = len({e['dev'] for e in evs}), sum(1 for e in evs if e.get('act') == 'blocked')
     out = [('head', title, [
         ('Generated', _t(d.get('now', 0))), ('Covers', '%s to %s' % (time.strftime('%a %d %b %H:%M', time.localtime(since)),
@@ -198,10 +216,11 @@ def blocks(d):
         rows = []
         for g in items(evs):
             main, sub = _where(g, notes, trackers)
-            who = [_who(x, leases, notes) for x in g['devs']]
-            rows.append([{'level': lookup.level(g['sev'])}, lookup.short_signature(g['sig'], 60), {'list': who}, {'t': main, 'sub': sub},
+            who = [_who(x, leases, notes, max(e['ts'] for e in g['evs'] if e['dev'] == x)) for x in g['devs']]
+            rows.append([{'level': lookup.level(g['sev'])}, lookup.short_signature(g['sig'], 60), {'list': who}, {'t': main, 'sub': sub}, _apps(g),
                          str(len(g['evs'])), _span(g['evs'][0]['ts'], g['evs'][-1]['ts'], one_day)])
-        out += [('h', 'What happened'), ('table', [('Level', 8), ('Alert', 21), ('Device', 20), ('Where to', 32), ('Hits', 5), ('Time', 14)], rows),
+        out += [('h', 'What happened'), ('table', [('Level', 8), ('Alert', 18), ('Device', 16), ('Where to', 27), ('App or service', 14),
+                                                       ('Hits', 5), ('Time', 12)], rows),
                 ('h', 'Devices'), ('table', [('Address', 13), ('Name', 21), ('MAC', 34), ('On the network', 25), ('Alerts', 7)],
                                    _device_rows(evs, leases, notes)),
                 ('h', 'Rules'), ('table', [('Rule', 10), ('Full name', 34), ('Meaning', 34), ('Sure', 9), ('Updated', 13)], _rule_rows(evs, notes))]
@@ -222,7 +241,7 @@ def blocks(d):
                                 '\n'.join(lines) or 'The log file is no longer available.'))
         out += [('h', 'Raw log')] + [('raw', cap, text) for _k, cap, text in raw]
     out.append(('foot', 'Tracker list: %s.' % ('%d domains, Disconnect tracking protection list, CC BY-NC-SA 4.0' % len(trackers)
-                                              if trackers else 'not loaded')))
+                                              if trackers else 'not loaded') + ' ' + apps.CREDIT))
     return out
 
 
@@ -230,17 +249,19 @@ def badge(level):
     return '<span class="lv %s">%s</span>' % (level.lower(), level)
 
 
-def _cell(c):
+def _cell(c, prefix=''):
     if isinstance(c, str):
         return escape(c)
     if 'level' in c:
         return badge(c['level'])
     if 'list' in c:
-        return ''.join('<div>%s</div>' % _cell(x) for x in c['list'])
-    return escape(c['t']) + ('<small>%s</small>' % escape(c['sub']) if c.get('sub') else '')
+        return ''.join('<div>%s</div>' % _cell(x, prefix) for x in c['list'])
+    text = '<a href="%s">%s</a>' % (escape(prefix + c['href']), escape(c['t'])) if c.get('href') else escape(c['t'])
+    return text + ('<small>%s</small>' % escape(c['sub']) if c.get('sub') else '')
 
 
-def to_html(bl):
+def to_html(bl, prefix=''):
+    """prefix goes in front of links to other pages of the report server."""
     h = []
     for b in bl:
         if b[0] == 'head':
@@ -248,13 +269,15 @@ def to_html(bl):
             for i in range(0, len(b[2]), 2):
                 h.append('<tr>%s</tr>' % ''.join('<th>%s</th><td>%s</td>' % (escape(k), _cell(v)) for k, v in b[2][i:i + 2]))
             h.append('</table>')
+        elif b[0] == 'title':
+            h.append('<h1 class="rt">%s</h1>' % escape(b[1]))
         elif b[0] == 'h':
             h.append('<h2>%s</h2>' % escape(b[1]))
         elif b[0] == 'table':
             total = sum(w for _c, w in b[1])
             h.append('<div class="wide"><table class="data"><tr>%s</tr>' % ''.join(
                 '<th style="width:%d%%">%s</th>' % (round(100 * w / total), escape(t)) for t, w in b[1]))
-            h += ['<tr>%s</tr>' % ''.join('<td>%s</td>' % _cell(c) for c in row) for row in b[2]]
+            h += ['<tr>%s</tr>' % ''.join('<td>%s</td>' % _cell(c, prefix) for c in row) for row in b[2]]
             h.append('</table></div>')
         elif b[0] == 'raw':
             h.append('<details><summary>%s</summary><pre>%s</pre></details>' % (escape(b[1]), escape(b[2])))
@@ -322,8 +345,8 @@ def snapshot(kind, title, evs, st, opts, now, detect_all=None, since=None):
             'detect_events': detect, 'detect_all': detect_all, 'context_minutes': ctx // 60, 'raws': raws}
 
 
-def render_data(d):
-    return to_html(blocks(d))
+def render_data(d, prefix=''):
+    return to_html(blocks(d), prefix)
 
 
 def render(title, evs, st, opts, now):
@@ -361,11 +384,11 @@ def report_blocks(name):
     return blocks(d) if d else None
 
 
-def body(name):
+def body(name, prefix=''):
     """The report's HTML, rendered now from its data (reports from before 1.2.1 may be plain HTML)."""
     d = meta(name).get('data')
     if d:
-        return render_data(d)
+        return render_data(d, prefix)
     with open(os.path.join(REPORTS, name), encoding='utf-8') as f:
         return f.read()
 

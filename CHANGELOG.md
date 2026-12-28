@@ -1,5 +1,13 @@
 # Changelog
 
+## 1.4.0
+- New **Devices** page: which apps and sites each device looked up, how often and when, per day, also as PDF. Needs the gateway's DNS log. Logs already stored are read once in the background. `activity_days` sets how long it is kept (30; 0 is off).
+- Alerts, reports and notifications name the app or service, such as Zoom or TikTok, or else the site. `show_app` turns it off in notifications and replaces `show_site`.
+- Apps are named from CrysLog's own list and three open lists, downloaded once a week and only checked locally (`app_lists`). Add your own under `apps` in `notes.json`.
+- Tapping a phone notification opens Home Assistant's notifications panel. Its **Open full report** button still opens the report.
+- Fix: the title of device reports from before 1.3.0 was cut off.
+- Fix: 1.3.0 rewrote its state file every few seconds while the DNS log was active. Lookups are now saved once a minute, which spares SD cards.
+
 ## 1.3.0
 - Notifications: one per day that sounds once and then updates itself without sound (`one_per_day`, `combine_minutes`). High severity still gets its own right away.
 - Shorter text: device address and name, a short alert name and the level. Devices flagged for the same thing share a line.

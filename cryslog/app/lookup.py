@@ -19,6 +19,7 @@ NOTES_EXAMPLE = {
              "Domains match the name and all its subdomains. Devices are matched by MAC address.",
     "domains": {"example-tracker.com": "Example: ad-tracking company. Harmless but noisy."},
     "signatures": {"2000000": "Example: what this rule means for your network."},
+    "apps": {"example.com": "Example app, Streaming"},
     "devices": {"00:11:22:33:44:55": "Example: living-room TV"},
 }
 MAX_LIST_BYTES = 10 << 20
@@ -58,14 +59,14 @@ def load_notes():
     if not os.path.exists(NOTES):
         try:
             os.makedirs(CONFIG, exist_ok=True)
-            write_json(NOTES, {"domains": {}, "signatures": {}, "devices": {}})
+            write_json(NOTES, {"domains": {}, "signatures": {}, "apps": {}, "devices": {}})
             write_json(os.path.join(CONFIG, 'notes.example.json'), NOTES_EXAMPLE)
             log('created an empty notes file at %s' % NOTES)
         except OSError as e:
             log('could not create notes file: %s' % e)
     raw = read_json(NOTES, {})
     out = {}
-    for k in ('domains', 'signatures', 'devices'):
+    for k in ('domains', 'signatures', 'apps', 'devices'):
         v = raw.get(k) if isinstance(raw, dict) else None
         out[k] = {str(a).lower().strip('.'): str(b) for a, b in (v or {}).items()} if isinstance(v, dict) else {}
     return out
@@ -132,7 +133,7 @@ def load_trackers():
     return read_json(TRACKERS, {}).get('domains', {})
 
 
-def _suffixes(name):
+def suffixes(name):
     labels = name.lower().strip('.').split('.')
     for i in range(len(labels) - 1):
         yield '.'.join(labels[i:])
@@ -143,11 +144,11 @@ def describe_domain(name, notes, trackers):
     if not name:
         return []
     out = []
-    for suf in _suffixes(name):
+    for suf in suffixes(name):
         if suf in notes.get('domains', {}):
             out.append('Note: ' + notes['domains'][suf])
             break
-    for suf in _suffixes(name):
+    for suf in suffixes(name):
         hit = trackers.get(suf)
         if hit:
             out.append('%s: %s (tracker list)' % (hit[0], hit[1]))

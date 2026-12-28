@@ -1,0 +1,359 @@
+# CrysLog's own app names. One app per line:  Name | Category | domains (each also covers its subdomains)
+# The longest matching domain wins; on a tie, this file wins over the downloaded lists.
+# To add names for your own network only, use "apps" in notes.json (see DOCS.md).
+
+# Streaming and music
+YouTube | Streaming | youtube.com ytimg.com googlevideo.com youtu.be youtubei.googleapis.com youtube.googleapis.com youtube-nocookie.com yt3.ggpht.com
+YouTube Kids | Streaming | youtubekids.com
+YouTube Music | Music | music.youtube.com
+Netflix | Streaming | netflix.com nflxvideo.net nflximg.net nflximg.com nflxext.com nflxso.net
+Prime Video | Streaming | primevideo.com amazonvideo.com aiv-cdn.net aiv-delivery.net atv-ps.amazon.com atv-ext.amazon.com media-amazon.com.akamaized.net pv-cdn.net
+Disney+ | Streaming | disneyplus.com disney-plus.net dssott.com bamgrid.com disneystreaming.com
+Hulu | Streaming | hulu.com hulustream.com huluim.com
+Max | Streaming | max.com hbomax.com hbomaxcdn.com discomax.com
+Peacock | Streaming | peacocktv.com
+Paramount+ | Streaming | paramountplus.com cbsaavideo.com
+Pluto TV | Streaming | pluto.tv
+Tubi | Streaming | tubi.tv tubitv.com tubi.io
+Apple TV | Streaming | tv.apple.com uts-api.itunes.apple.com
+Plex | Streaming | plex.tv plex.direct plexapp.com
+Roku | Streaming | roku.com rokucdn.com rokutime.com
+Twitch | Streaming | twitch.tv ttvnw.net jtvnw.net twitchcdn.net
+Vimeo | Streaming | vimeo.com vimeocdn.com
+Crunchyroll | Streaming | crunchyroll.com
+ESPN | Streaming | espn.com espncdn.com espn.net
+Sling TV | Streaming | sling.com movetv.com
+Fubo | Streaming | fubo.tv
+Spotify | Music | spotify.com scdn.co spotifycdn.com pscdn.co
+Apple Music | Music | music.apple.com amp-api.music.apple.com aod.itunes.apple.com
+Pandora | Music | pandora.com p-cdn.us
+SoundCloud | Music | soundcloud.com sndcdn.com
+Amazon Music | Music | music.amazon.com
+iHeartRadio | Music | iheart.com
+SiriusXM | Music | siriusxm.com
+TuneIn | Music | tunein.com
+Audible | Books | audible.com
+
+# Social media
+TikTok | Social media | tiktok.com tiktokv.com tiktokcdn.com tiktokcdn-us.com tiktokv.us tiktokw.us ttwstatic.com muscdn.com musical.ly tiktokeu-cdn.com
+Facebook | Social media | facebook.com fbcdn.net fbsbx.com facebook.net fb.com
+Instagram | Social media | instagram.com cdninstagram.com
+Threads | Social media | threads.net threads.com
+Snapchat | Social media | snapchat.com sc-cdn.net snap.com sc-static.net sc-gw.com snapkit.com
+X (Twitter) | Social media | twitter.com x.com twimg.com t.co
+Reddit | Social media | reddit.com redd.it redditmedia.com redditstatic.com
+Pinterest | Social media | pinterest.com pinimg.com
+LinkedIn | Social media | linkedin.com licdn.com
+Nextdoor | Social media | nextdoor.com
+Tumblr | Social media | tumblr.com
+Bluesky | Social media | bsky.app bsky.network
+
+# Messages and calls
+Zoom | Messages and calls | zoom.us zoom.com zoomgov.com
+WhatsApp | Messages and calls | whatsapp.com whatsapp.net wa.me
+Facebook Messenger | Messages and calls | messenger.com edge-chat.facebook.com m.me
+Discord | Messages and calls | discord.com discord.gg discordapp.com discordapp.net discord.media
+Telegram | Messages and calls | telegram.org t.me telegram.me
+Signal | Messages and calls | signal.org whispersystems.org
+Microsoft Teams | Messages and calls | teams.microsoft.com teams.live.com teams.cdn.office.net
+Google Meet | Messages and calls | meet.google.com meetings.googleapis.com
+Slack | Messages and calls | slack.com slack-edge.com slackb.com
+Skype | Messages and calls | skype.com
+FaceTime | Messages and calls | facetime.apple.com
+iMessage | Messages and calls | ess.apple.com
+Webex | Messages and calls | webex.com wbx2.com
+GroupMe | Messages and calls | groupme.com
+Google Messages | Messages and calls | rcs.telephony.goog jibe.google.com
+
+# Games
+Roblox | Games | roblox.com rbxcdn.com rbx.com
+Minecraft | Games | minecraft.net mojang.com minecraftservices.com
+Fortnite and Epic Games | Games | epicgames.com epicgames.dev fortnite.com unrealengine.com
+Steam | Games | steampowered.com steamcommunity.com steamstatic.com steamcontent.com steamserver.net
+Xbox | Games | xbox.com xboxlive.com xboxservices.com
+PlayStation | Games | playstation.com playstation.net sonyentertainmentnetwork.com
+Nintendo | Games | nintendo.com nintendo.net
+EA | Games | ea.com
+Unity (game engine) | Games | unity3d.com unity.com
+
+# AI
+ChatGPT | AI | chatgpt.com openai.com oaistatic.com oaiusercontent.com
+Claude | AI | claude.ai anthropic.com claude.com
+Gemini | AI | gemini.google.com
+Perplexity | AI | perplexity.ai
+Character.AI | AI | character.ai
+Microsoft Copilot | AI | copilot.microsoft.com
+
+# Shopping and money
+Amazon | Shopping | amazon.com media-amazon.com ssl-images-amazon.com images-amazon.com
+eBay | Shopping | ebay.com ebaystatic.com ebayimg.com
+Walmart | Shopping | walmart.com walmartimages.com
+Target | Shopping | target.com
+Temu | Shopping | temu.com
+Shein | Shopping | shein.com
+Etsy | Shopping | etsy.com etsystatic.com
+PayPal | Banking and payments | paypal.com paypalobjects.com
+Venmo | Banking and payments | venmo.com
+Cash App | Banking and payments | cash.app
+
+# Food, travel, maps
+Uber | Travel | uber.com
+DoorDash | Food | doordash.com
+Google Maps | Maps | maps.google.com maps.googleapis.com maps.gstatic.com
+Waze | Maps | waze.com
+Apple Maps | Maps | ls.apple.com
+Life360 | Maps | life360.com
+
+# Mail, files, office
+Gmail | Mail | gmail.com mail.google.com gmail.googleapis.com
+Outlook | Mail | outlook.com outlook.office.com outlook.office365.com
+Yahoo Mail | Mail | mail.yahoo.com
+Apple Mail | Mail | mail.me.com imap.mail.me.com smtp.mail.me.com
+iCloud | Cloud storage | icloud.com icloud-content.com
+Google Drive | Cloud storage | drive.google.com
+Google Photos | Cloud storage | photos.google.com photosdata-pa.googleapis.com photos.googleapis.com
+OneDrive | Cloud storage | onedrive.com onedrive.live.com 1drv.com
+Dropbox | Cloud storage | dropbox.com dropboxstatic.com dropboxapi.com
+Microsoft 365 | Office | office.com office.net office365.com
+
+# Smart home
+Amazon Alexa | Smart home | alexa.amazon.com avs-alexa-na.amazon.com bob-dispatch-prod-na.amazon.com api.amazonalexa.com
+Ring | Smart home | ring.com
+Blink | Smart home | immedia-semi.com
+Wyze | Smart home | wyze.com wyzecam.com
+Nest | Smart home | nest.com home.nest.com
+Philips Hue | Smart home | meethue.com
+Tuya devices | Smart home | tuyaus.com tuya.com tuyacn.com tuyaeu.com
+SmartThings | Smart home | smartthings.com
+Sonos | Smart home | sonos.com
+Home Assistant | Smart home | home-assistant.io nabucasa.com
+ESPHome | Smart home | esphome.io
+Reolink | Smart home | reolink.com
+SwitchBot | Smart home | switch-bot.com
+Ecobee | Smart home | ecobee.com
+Google Home | Smart home | googlehomefoyer-pa.googleapis.com home-devices.googleapis.com clients.l.google.com
+
+# TVs and streaming boxes
+Fire TV | TV system | ftvpes-na.amazon.com ftvpes.amazon.com amazonfiretv.com
+Android TV | TV system | androidtvremote.googleapis.com androidtvchannels-pa.googleapis.com
+LG TV | TV system | lgtvsdp.com lgtvcommon.com lgappstv.com lgsmartad.com
+Samsung TV | TV system | samsungcloudsolution.com samsungcloudsolution.net samsungcloudcdn.com samsungotn.net
+
+# Phone and computer systems: background traffic
+Apple Push | System | push.apple.com push-apple.com.akadns.net
+Apple App Store | App store | apps.apple.com itunes.apple.com mzstatic.com apps.mzstatic.com
+Apple Software Update | System | swcdn.apple.com updates.cdn-apple.com mesu.apple.com gdmf.apple.com swscan.apple.com
+Apple Private Relay | VPN and privacy | mask.icloud.com mask-h2.icloud.com mask-api.icloud.com mask.apple-dns.net mask-h2.apple-dns.net
+Apple services | System | apple.com apple-dns.net cdn-apple.com aaplimg.com
+Google Push | System | mtalk.google.com fcm.googleapis.com android.clients.google.com
+Google Play | App store | play.google.com play.googleapis.com play-fe.googleapis.com play-lh.googleusercontent.com gvt1.com
+Google services | System | googleapis.com gstatic.com gvt2.com gvt3.com googleusercontent.com 1e100.net
+Google | Search | google.com
+Bing | Search | bing.com
+DuckDuckGo | Search | duckduckgo.com
+Windows Update | System | windowsupdate.com update.microsoft.com delivery.mp.microsoft.com
+Microsoft services | System | microsoft.com msftconnecttest.com msftncsi.com live.com windows.com windows.net msedge.net microsoftonline.com msn.com
+Microsoft telemetry | Ads and tracking | events.data.microsoft.com vortex.data.microsoft.com telemetry.microsoft.com
+Samsung services | System | samsung.com samsungcloud.com samsungdm.com samsungapps.com samsungosp.com
+Amazon devices | System | device-metrics-us.amazon.com device-metrics-us-2.amazon.com softwareupdates.amazon.com dcape-na.amazon.com arcus-uswest.amazon.com
+Mozilla Firefox | System | mozilla.com mozilla.org firefox.com mozilla.net
+Time server | System | ntp.org time.apple.com time.google.com time.windows.com time.nist.gov
+Ubuntu | System | ubuntu.com canonical.com
+Debian | System | debian.org
+UniFi | System | ui.com ubnt.com
+
+# Networks that carry many different sites: they do not name an app
+Cloudflare | Content delivery | cloudflare.com cloudflare.net cloudflareinsights.com
+Akamai | Content delivery | akamai.net akamaiedge.net akamaized.net akadns.net akamaihd.net edgekey.net edgesuite.net
+Amazon Web Services | Content delivery | amazonaws.com cloudfront.net awsglobalaccelerator.com
+Fastly | Content delivery | fastly.net fastlylb.net
+Microsoft Azure | Content delivery | azure.com azureedge.net azurefd.net trafficmanager.net
+
+# Ads and tracking
+Google Ads | Ads and tracking | doubleclick.net googlesyndication.com googleadservices.com googletagservices.com app-measurement.com google-analytics.com googletagmanager.com
+Firebase | Ads and tracking | firebaselogging-pa.googleapis.com firebaseinstallations.googleapis.com firebaseremoteconfig.googleapis.com crashlytics.com crashlyticsreports-pa.googleapis.com
+Amazon Ads | Ads and tracking | amazon-adsystem.com
+AppLovin | Ads and tracking | applovin.com applvn.com
+AppsFlyer | Ads and tracking | appsflyer.com appsflyersdk.com
+Adjust | Ads and tracking | adjust.com adjust.io
+Branch | Ads and tracking | branch.io app.link
+Unity Ads | Ads and tracking | unityads.unity3d.com
+ironSource | Ads and tracking | ironsrc.com supersonicads.com ironsrc.mobi
+Sentry | Ads and tracking | sentry.io
+
+# Downloads, VPN, remote access
+qBittorrent | File sharing | qbittorrent.org
+NordVPN | VPN and privacy | nordvpn.com
+ExpressVPN | VPN and privacy | expressvpn.com
+Tailscale | VPN and privacy | tailscale.com
+ZeroTier | VPN and privacy | zerotier.com
+TeamViewer | Remote access | teamviewer.com
+AnyDesk | Remote access | anydesk.com
+Speedtest | Tools | speedtest.net ooklaserver.net fast.com
+GitHub | Developer | github.com githubusercontent.com githubassets.com ghcr.io
+Docker | Developer | docker.com docker.io
+
+# More everyday US apps and sites
+Bank of America | Banking and payments | bankofamerica.com bofa.com
+Chase | Banking and payments | chase.com
+Wells Fargo | Banking and payments | wellsfargo.com wellsfargomedia.com
+Capital One | Banking and payments | capitalone.com
+Citi | Banking and payments | citi.com citibankonline.com
+American Express | Banking and payments | americanexpress.com aexp-static.com
+Discover | Banking and payments | discover.com
+Regions Bank | Banking and payments | regions.com
+Navy Federal | Banking and payments | navyfederal.org
+USAA | Banking and payments | usaa.com
+Chime | Banking and payments | chime.com
+Zelle | Banking and payments | zellepay.com
+Klarna | Banking and payments | klarna.com
+Affirm | Banking and payments | affirm.com
+Robinhood | Banking and payments | robinhood.com
+Credit Karma | Banking and payments | creditkarma.com
+Coinbase | Cryptocurrency | coinbase.com
+Home Depot | Shopping | homedepot.com thdstatic.com
+Lowe's | Shopping | lowes.com
+Best Buy | Shopping | bestbuy.com bbystatic.com
+Costco | Shopping | costco.com
+Sam's Club | Shopping | samsclub.com
+Facebook Marketplace | Shopping | marketplace.facebook.com
+OfferUp | Shopping | offerup.com
+Shop | Shopping | shop.app
+AliExpress | Shopping | aliexpress.com alicdn.com
+Instacart | Food | instacart.com
+Uber Eats | Food | ubereats.com
+Grubhub | Food | grubhub.com
+McDonald's | Food | mcdonalds.com
+Starbucks | Food | starbucks.com
+Lyft | Travel | lyft.com
+Airbnb | Travel | airbnb.com muscache.com
+Booking.com | Travel | booking.com
+Expedia | Travel | expedia.com
+Zillow | Homes | zillow.com zillowstatic.com
+Realtor.com | Homes | realtor.com
+Indeed | Jobs | indeed.com
+The Weather Channel | Weather | weather.com w-x.co imwx.com
+AccuWeather | Weather | accuweather.com
+Weather Underground | Weather | wunderground.com
+Apple Weather | Weather | weatherkit.apple.com weather-data.apple.com
+National Weather Service | Weather | weather.gov
+Google News | News | news.google.com
+Apple News | News | news.apple.com apple.news news-edge.apple.com
+CNN | News | cnn.com cnn.io
+Fox News | News | foxnews.com fncstatic.com
+The New York Times | News | nytimes.com nyt.com
+Washington Post | News | washingtonpost.com
+Yahoo | News | yahoo.com yimg.com
+Wikipedia | Reference | wikipedia.org wikimedia.org
+Duolingo | Education | duolingo.com
+Khan Academy | Education | khanacademy.org
+Canvas | Education | instructure.com canvaslms.com
+Google Classroom | Education | classroom.google.com
+ClassDojo | Education | classdojo.com
+Kahoot! | Education | kahoot.it kahoot.com
+Canva | Office | canva.com
+CapCut | Photos and video | capcut.com capcutapi.com
+BeReal | Social media | bereal.com
+Notion | Office | notion.so notion.com
+Asana | Office | asana.com
+Trello | Office | trello.com
+Google Docs | Office | docs.google.com sheets.google.com
+Adobe | Office | adobe.com adobe.io typekit.net
+Candy Crush | Games | candycrushsaga.com
+King games | Games | king.com
+Supercell | Games | supercell.com clashofclans.com clashroyaleapp.com brawlstarsgame.com
+Zynga | Games | zynga.com
+Voodoo games | Games | voodoo.io
+Lion Studios games | Games | lionstudios.cc
+Call of Duty | Games | callofduty.com
+Riot Games | Games | riotgames.com leagueoflegends.com
+Hinge | Dating | hinge.co
+Bumble | Dating | bumble.com
+Grindr | Dating | grindr.com grindr.mobi
+Strava | Health and fitness | strava.com
+Fitbit | Health and fitness | fitbit.com
+MyFitnessPal | Health and fitness | myfitnesspal.com
+MyChart | Health and fitness | mychart.com
+Samsung Health | Health and fitness | shealth.samsung.com
+1Password | Password manager | 1password.com
+Norton | Security | norton.com nortonlifelock.com
+McAfee | Security | mcafee.com
+IP address lookup | Tools | ip-api.com ipify.org ipinfo.io icanhazip.com ifconfig.me
+Certificate check | System | digicert.com lencr.org letsencrypt.org pki.goog globalsign.com sectigo.com identrust.com entrust.net amazontrust.com
+Parky | Streaming | parky.watch parky.mov
+AdMaster | Ads and tracking | admaster.cc admaster.com.cn
+Mintegral | Ads and tracking | mintegral.com mtgglobals.com rayjump.com
+Vungle | Ads and tracking | vungle.com
+InMobi | Ads and tracking | inmobi.com
+Chartboost | Ads and tracking | chartboost.com
+Datadog | Ads and tracking | datadoghq.com browser-intake-datadoghq.com
+Braze | Ads and tracking | braze.com appboy.com
+Criteo | Ads and tracking | criteo.com criteo.net
+Taboola | Ads and tracking | taboola.com
+Outbrain | Ads and tracking | outbrain.com
+The Trade Desk | Ads and tracking | adsrvr.org
+Samsung Ads | Ads and tracking | samsungads.com samsungacr.com
+Vizio | TV system | vizio.com
+Hisense TV | TV system | hismarttv.com
+TCL TV | TV system | tclusa.com
+HP | System | hp.com hpconnected.com
+Epson | System | epson.com epsonconnect.com
+Espressif devices | Smart home | espressif.com
+Hikvision | Smart home | hikvision.com hik-connect.com hikvisioncloud.com ezvizlife.com
+Microseven | Smart home | microseven.com
+Lorex | Smart home | lorextechnology.com
+Eufy | Smart home | eufylife.com
+iRobot | Smart home | irobotapi.com irobot.com
+TP-Link devices | Smart home | tplinkcloud.com tplinknbu.com tplinkra.com
+Google Fonts | Content delivery | fonts.googleapis.com fonts.gstatic.com
+
+# Gaps in the open lists
+TikTok ads (Pangle) | Ads and tracking | tiktokpangle.us tiktokpangle-b.us tiktokpangle-cdn-us.com pangle.io ttpsdk.info pangolin-sdk-toutiao.com
+TikTok | Social media | ttdns2.com byteglb.com ibyteimg.com ttcdn-us.com ttoverseaus.net
+CapCut | Photos and video | capcutapi.us capcutcdn-us.com capcutcdn.com
+Mova robot vacuum | Smart home | mova-tech.com
+Dreame | Smart home | dreame.tech dreametech.com
+August lock | Smart home | august.com
+Amazon Fire device | System | firetvcaptiveportal.com tabletcaptiveportal.com ntp-fireos.com amazon.dev
+Alexa | Smart home | amazonalexa.com
+Amazon Web Services | Content delivery | elasticbeanstalk.com on.aws
+Apple services | System | safebrowsing.apple fastly-masque.net
+Apple iCloud | Cloud storage | me.com mac.com
+Google services | System | telephony.goog googlehosted.com withgoogle.com
+Microsoft services | System | ax-msedge.net tm-azurefd.net
+Samsung services | System | samsung-gamelauncher.com
+Unity (game engine) | Games | unity3dusercontent.com
+Gameloft | Games | gameloft.com
+Toca Boca | Games | tocaboca.com
+Easybrain games | Games | easybrain.com
+PlaySimple games | Games | playsimple.games
+Miniclip | Games | miniclip.com miniclippt.com
+Voodoo games | Games | voodoo-gaming.io
+Lotum games | Games | lotum.com
+NBC | Streaming | nbcuott.com nbcuas.com nbc.com nbcuni.com
+SofaScore | Sports | sofascore.com
+NewsBreak | News | newsbreak.com particlenews.com
+Victoria's Secret | Shopping | victoriassecret.com
+Michaels | Shopping | michaels.com
+Hot Topic | Shopping | hottopic.com
+Dillard's | Shopping | dillards.com
+LEGO | Shopping | lego.com
+Shopline | Shopping | myshopline.com
+T-Mobile | Phone company | t-mobile.com
+AT&T | Phone company | att.com att.net
+Verizon | Phone company | verizon.com vzw.com
+Spectrum | Phone company | spectrum.net spectrum.com
+MET Norway weather | Weather | met.no
+OPNsense | System | opnsense.org
+HACS | Smart home | hacs.xyz
+Suricata rule lists | Security | abuse.ch emergingthreats.net spamhaus.org
+Tencent Cloud | Content delivery | tencentclb.com tencent-cloud.net tencentclb.cloud usw-tencentclb.cloud
+Alibaba Cloud | Content delivery | aliyuncs.com
+Oracle Cloud | Content delivery | oraclecloud.com
+Akamai | Content delivery | akaquill.net go-mpulse.net
+Cloudinary | Content delivery | cloudinary.com
+Suno | AI | suno.com suno.ai
+Adobe | Office | adobedtm.com
+Yandex | Search | yandex.com yandex.net yandex.ru
+# No app name: ad, measurement and shop-widget companies behind many apps and sites
+ | Ads and tracking | scorecardresearch.com imrworldwide.com irosig.io bidmachine.io moloco.com adsmoloco.com conviva.com fwmrm.net pareci.net doubleverify.com singular.net sng.link adsafeprotected.com smadex.com flashtalking.com axon.ai klaviyo.com listrakbi.com listrak.com backtrace.io heatmapcore.com heatmap.com fyber.com sharethrough.com liadm.com liveintent.com forter.com gameanalytics.com mountain.com hyprmx.com mparticle.com attn.tv attentivemobile.com yotpo.com yotpoapi.com nr-data.net newrelic.com adfuse-ssp.com 3lift.com safedk.com abtasty.com ispot.tv judge.me instabug.com dv.tech bazaarvoice.com omnitagjs.com maxesads.com inmobicdn.net media.net liftoff.io liftoff-creatives.io extremereach.io tapad.com smartadserver.com helpshift.com bm-ads.io aarki.net riskified.com insightexpressai.com id5-sync.com creativecdn.com bidswitch.net agkn.com taggstar.com online-metrix.net cnstrc.com yellowblue.io teads.tv signifyd.com rubiconproject.com kidoz.net gotolstoy.com activemetering.com quantummetric.com dynatrace.com vervegroupinc.net rokt-api.com rokt.com media6degrees.com maticooads.com gorgias.chat getelevar.com aftersell.app 360yield.com tremorhub.com tpmn.io sonicsads.com rfihub.com revcontent.com mediavine.com medallia.com geoedge.be rkdms.com qualtrics.com pubmnet.com onetrust.io mobilefuse.com mczbf.com havasedge.com fullstory.com dstillery.com privacy-center.org bluecore.com truste.com optimizely.com onelink.me amplitude.com mintegral.net

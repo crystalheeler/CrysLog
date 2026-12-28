@@ -254,6 +254,8 @@ def blocks_to_pdf(blocks, title='Report'):
     for b in blocks:
         if b[0] == 'head':
             p.head(b[1], b[2])
+        elif b[0] == 'title':
+            p.head(b[1], [])
         elif b[0] == 'h':
             p.need(60)
             p.y -= 17

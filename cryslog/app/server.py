@@ -5,6 +5,7 @@ Only the Supervisor's ingress proxy may connect, so a Home Assistant login is al
 Pages are static and send a strict Content-Security-Policy. The only script allowed is OPEN_LINKED
 below: Home Assistant always opens the panel at its first page, whatever the link says, so that
 page looks at the address (/app/<slug>/r/<report>) and goes to the report the link asked for.
+/app/<slug>/notifications opens Home Assistant's own notifications panel, which has no address.
 """
 import base64
 import hashlib
@@ -16,9 +17,11 @@ from html import escape
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves the script folder out
+import activity
+import devices
 import pdf
 import report
-from common import REPORTS, log
+from common import REPORTS, load_options, log
 
 PORT = int(os.environ.get('SSM_PORT', '8653'))  # must match ingress_port in config.yaml
 # With host networking the Supervisor reaches add-ons on the hassio bridge; listen only there.
@@ -44,7 +47,8 @@ td small{display:block;color:var(--dim);font-size:12px}
 .lv{display:inline-block;min-width:48px;text-align:center;padding:0 6px;border-radius:9px;font-size:12px;font-weight:600}
 .lv.high{background:#c62828;color:#fff}.lv.medium{background:#ffd978;color:#4a3500}.lv.low{background:#cfe3f7;color:#12385c}.lv.quiet{background:#e1e4e8;color:#444}
 .latest{padding-bottom:8px;border-bottom:2px solid #7c4dff}
-.bar{display:flex;align-items:baseline;justify-content:space-between}.hist{font-weight:600;text-decoration:none}
+.bar{display:flex;align-items:baseline;justify-content:space-between}nav a,nav b{margin-left:14px;font-weight:600;text-decoration:none}nav b{color:var(--dim)}
+.step{margin-top:2px}.step a{text-decoration:none}.data td a{text-decoration:none;font-weight:600}
 .list td a{text-decoration:none}.list td:first-child,.list td:nth-child(2),.list td:last-child{white-space:nowrap;width:1%}
 .list tr.sel td{background:var(--sel);font-weight:600}.when small{display:inline;margin-left:6px;font-weight:400}
 .shade{position:fixed;inset:0;background:rgba(0,0,0,.45);z-index:20}
@@ -64,12 +68,17 @@ h3{font-size:13.5px;margin:8px 0 3px}table.kv th{width:150px}.tag{background:#ff
 """
 
 # Opens the report named in Home Assistant's address: once when the panel opens, and again whenever
-# a link is followed while the panel is already open (the frame stays loaded then).
+# a link is followed while the panel is already open (the frame stays loaded then). For /notifications
+# it shows Home Assistant's notifications, and takes that word off the address so a reload doesn't repeat it.
 OPEN_LINKED = r"""(function(){try{
 var w=window.parent;if(w===window)return;
 var root=location.pathname.match(/^\/api\/hassio_ingress\/[A-Za-z0-9_-]+/);if(!root)return;
 function go(always){
-var m=w.location.pathname.match(/^\/app\/[^\/]+(\/r\/[a-z0-9.:_-]+\.html|\/history)$/),t=m?m[1]:'';
+var n=w.location.pathname.match(/^(\/app\/[^\/]+)\/notifications$/);
+if(n){var h=w.document.querySelector('home-assistant'),a=h&&h.shadowRoot.querySelector('home-assistant-main');
+w.history.replaceState(w.history.state,'',n[1]);
+if(a)a.dispatchEvent(new CustomEvent('hass-show-notifications',{bubbles:true,composed:true}));return}
+var m=w.location.pathname.match(/^\/app\/[^\/]+(\/r\/[a-z0-9.:_-]+\.html|\/history|\/devices(?:\/[0-9-]{10})?|\/d\/[0-9-]{10}\/[0-9a-f.:]+)$/),t=m?m[1]:'';
 if(!t||(!always&&window.name==='opened '+t))return;
 window.name='opened '+t;
 if(location.pathname!==root[0]+t)location.replace(root[0]+t)}
@@ -139,6 +148,10 @@ class Handler(BaseHTTPRequestHandler):
             data = pdf.blocks_to_pdf(bl, name[:-5]) if bl else pdf.html_to_pdf(report.body(name), title=name[:-5])
             self.send(200, data, 'application/pdf', {
                 'Content-Disposition': 'attachment; filename="cryslog-report-%s.pdf"' % name[:-5]})
+        elif re.match(r'^/devices(/[^/]+)?$', path):
+            self.devices(path[9:], prefix)
+        elif re.match(r'^(/pdf)?/d/[^/]+/[^/]+$', path):
+            self.device(path, prefix)
         else:
             self.send(404, page('<p>Not found.</p>'))
 
@@ -157,20 +170,71 @@ class Handler(BaseHTTPRequestHandler):
         return '<table class="list"><tr><th>Date</th><th>Level</th><th>Report</th><th>PDF</th></tr>%s</table>' % ''.join(out)
 
     @staticmethod
-    def body_of(name):
-        return report.body(name)
+    def nav(here, prefix):
+        links = [('Latest', '/'), ('Devices', '/devices'), ('History', '/history')]
+        return '<div class="bar"><h1>%s</h1><nav>%s</nav></div>' % (escape(here), ''.join(
+            '<b>%s</b>' % t if t == here else '<a href="%s%s">%s</a>' % (prefix, p, t) for t, p in links))
+
+    def devices(self, day, prefix):
+        """Every device of a day, with links to the days before and after."""
+        top = self.nav('Devices', prefix)
+        if not int(load_options().get('activity_days', 30)):
+            self.send(200, page(top + '<p>Device activity is off. Set Keep Device Activity to 1 day or more to use it.</p>'))
+            return
+        db = activity.connect()
+        try:
+            days = activity.days(db)
+            if not days:
+                self.send(200, page(top + '<p>Nothing yet. This page needs the DNS log of the gateway (Unbound or dnsmasq).</p>'))
+                return
+            day = day or days[0]
+            if day not in days:
+                self.send(404, page(top + '<p>No lookups are kept for this day.</p>'))
+                return
+            i = days.index(day)
+            step = ''.join('<a href="%s/devices/%s">%s</a>' % (prefix, days[j], text) if 0 <= j < len(days) else '<span></span>'
+                           for j, text in ((i + 1, '&lsaquo; Day before'), (i - 1, 'Day after &rsaquo;')))
+            self.send(200, page('%s<div class="bar step">%s</div>%s' % (top, step, report.to_html(devices.day_blocks(db, day), prefix))))
+        finally:
+            db.close()
+
+    def device(self, path, prefix):
+        """What one device looked up on one day, as a page or as a PDF."""
+        as_pdf = path.startswith('/pdf/')
+        day, dev = path.split('/')[-2:]
+        if as_pdf:
+            dev = dev[:-4] if dev.endswith('.pdf') else ''
+        if not devices.DAY_RE.match(day) or not devices.DEV_RE.match(dev):
+            self.send(404, page('<p>Not found.</p>'))
+            return
+        db = activity.connect()
+        try:
+            bl = devices.device_blocks(db, day, dev, full=not as_pdf)
+        except ValueError:  # a day such as 2026-02-31
+            self.send(404, page('<p>Not found.</p>'))
+            return
+        finally:
+            db.close()
+        name = 'cryslog-device-%s-%s' % (dev.replace(':', '-'), day)
+        if as_pdf:
+            self.send(200, pdf.blocks_to_pdf(bl, name), 'application/pdf', {'Content-Disposition': 'attachment; filename="%s.pdf"' % name})
+            return
+        self.send(200, page('%s<div class="bar step"><a href="%s/devices/%s">&lsaquo; All devices</a><a href="%s/pdf/d/%s/%s.pdf" download>PDF</a></div>%s' % (
+            self.nav('Devices', prefix), prefix, day, prefix, day, dev, report.to_html(bl, prefix))))
+
+    @staticmethod
+    def body_of(name, prefix):
+        return report.body(name, prefix)
 
     def show(self, name, names, prefix):
         latest = ''
         if names:
-            latest = ('<div class="latest"><div class="bar"><h1>Latest</h1><a class="hist" href="%s/history">History &rsaquo;</a></div>'
-                      '%s</div>' % (prefix, self.rows(names[:LATEST_ROWS], name, prefix, 'r')))
-        body = self.body_of(name) if name else '<p>No reports yet. One is written with each notification and each daily summary.</p>'
+            latest = ('<div class="latest">%s%s</div>' % (self.nav('Latest', prefix), self.rows(names[:LATEST_ROWS], name, prefix, 'r')))
+        body = self.body_of(name, prefix) if name else self.nav('Latest', prefix) + '<p>No reports yet. One is written with each notification and each daily summary.</p>'
         self.send(200, page(body, latest))
 
     def history(self, name, names, prefix):
-        top = ('<div class="bar"><h1>History</h1><a class="hist" href="%s/">&lsaquo; Latest</a></div>'
-               '<p class="muted">%d report(s), kept for the number of days set in the add-on options.</p>' % (prefix, len(names)))
+        top = self.nav('History', prefix) + '<p class="muted">%d report(s), kept for the number of days set in the add-on options.</p>' % len(names)
         body = top + '%s' % self.rows(names, name, prefix, 'h')
         if name:
             m = report.meta(name)
@@ -178,7 +242,7 @@ class Handler(BaseHTTPRequestHandler):
                      '<div class="mhead"><b>%s</b><span><a href="%s/pdf/%s.pdf" download>Download PDF</a>'
                      '<a class="x" href="%s/history" aria-label="Close">&times;</a></span></div>'
                      '<div class="mbody"><div class="logo">%s</div>%s</div></div>' % (
-                         prefix, escape(report.summary_of(name, m)[1]), prefix, escape(name), prefix, LOGO, self.body_of(name)))
+                         prefix, escape(report.summary_of(name, m)[1]), prefix, escape(name), prefix, LOGO, self.body_of(name, prefix)))
         self.send(200, page(body))
 
 
