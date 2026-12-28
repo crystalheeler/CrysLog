@@ -8,6 +8,9 @@ import json
 import os
 import sys
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves the script folder out
+from common import flatten
+
 OPTIONS = os.environ.get('SSM_OPTIONS', '/data/options.json')
 CERTS = os.environ.get('SSM_CERTS', '/config/certs')
 OUT = os.environ.get('SSM_SYSLOG_CONF', '/etc/syslog-ng/syslog-ng.conf')
@@ -54,7 +57,7 @@ def render(opts):
 
 def main():
     with open(OPTIONS) as f:
-        opts = json.load(f)
+        opts = flatten(json.load(f))
     missing = [n for n in CERT_FILES if not os.path.isfile(os.path.join(CERTS, n))]
     if missing:
         print('Missing TLS files in the add-on config folder (certs/): %s. '

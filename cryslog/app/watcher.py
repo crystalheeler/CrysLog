@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
 """Watches the logs that senders deliver and turns them into Home Assistant notifications.
 
-- Suricata EVE alerts (suricata.log): push when a device reaches push_threshold flagged
-  attempts, then quiet_hours of silence for that device (its notification is updated without
-  sound); immediate push for severity 1 alerts; one summary each day (or week, summary_period) at summary_hour.
+- Suricata EVE alerts (suricata.log): a device that reaches push_threshold flagged attempts goes into
+  the notification. With one_per_day there is one notification per day: it sounds once and then updates
+  itself without sound. Without it, devices within combine_minutes share a notification, followed by
+  quiet_hours of silence for those devices. Severity 1 always gets its own notification right away.
+  Every notification links to its own report. One summary each day (or week, summary_period).
+- The gateway's DNS log (unbound.log or dnsmasq.log): the name behind a flagged address (names.py).
 - pf filterlog lines whose rule id is listed in detect_rules: counted as DoH / DoT
   connections for the summary and shown on detail reports when they come from the same
   device near the time of an alert.
@@ -18,36 +21,25 @@ import os
 import sys
 import re
 import time
-import urllib.request
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))  # python3 -I leaves the script folder out
 import lookup
+import names
 import report
-from common import LOG_ROOT, REPORTS, STATE, Net, hm, load_options, log, parse_ts, read_json, write_json
+from common import LOG_ROOT, REPORTS, STATE, Net, call, hm, load_options, log, parse_ts, read_json, supervisor, write_json
 
 API = 'http://supervisor/core/api'
-SUPERVISOR = 'http://supervisor'
-UPDATE_EVERY = 1800
 READ_CAP = 8 << 20
 KEEP_EVENTS = 5000
-KEEP_SECONDS = 3 * 86400
+KEEP_SECONDS = {'events': 14 * 86400, 'detect_events': 3 * 86400}
+SETTLE = 6  # seconds the DNS log gets to arrive before an alert is matched with it
+MAX_LINES = 6
 DHCP_LOGS = ('dhcpd.log', 'kea-dhcp4.log', 'dnsmasq-dhcp.log', 'dnsmasq.log')
+DNS_LOGS = ('unbound.log', 'dnsmasq.log')
 
 RE_ISC = re.compile(r'DHCPACK (?:on|to) (\S+) to ([0-9a-fA-F:]{17})(?: \(([^)]*)\))?')
 RE_DNSMASQ = re.compile(r'DHCPACK\([^)]*\) (\S+) ([0-9a-fA-F:]{17})(?: (\S+))?')
 RE_KEA = re.compile(r'DHCP4_LEASE_ALLOC .*?hwtype=\d+ ([0-9a-fA-F:]{17}).*?lease (\S+) has been allocated')
-
-
-def _token():
-    return os.environ.get('SUPERVISOR_TOKEN', '')
-
-
-def call(base, path, body=None, method=None):
-    data = json.dumps(body).encode() if body is not None else None
-    req = urllib.request.Request(base + path, data=data, method=method, headers={
-        'Authorization': 'Bearer ' + _token(), 'Content-Type': 'application/json'})
-    with urllib.request.urlopen(req, timeout=15) as r:
-        return json.loads(r.read().decode() or 'null')
 
 
 class Watcher:
@@ -66,33 +58,150 @@ class Watcher:
         self.st.setdefault('detect', {})
         self.st.setdefault('detect_events', [])
         self.st.setdefault('leases', {})
+        self.st.setdefault('today', {})
+        self.st.setdefault('pending', {})
         self.panel_path = ''
+        self.lookups = names.Lookups()
+        gws = opts.get('gateway_addresses') or []
+        self.resolver = names.Resolver(gws[0].strip()) if gws else None
+        self.own = self.resolver.own_address() if self.resolver else ''
+        self.waiting = []  # (time, alert) still to be matched with the DNS log
+        self.urgent = []   # (time, device, rule) of severity 1 alerts to send
 
     # ---------- notifications ----------
-    def push(self, title, message, tag, quiet=False, high=False, panel=None):
+    def push(self, title, lines, tag, name=None, quiet=False, high=False):
+        """Sends lines to the phone and to Home Assistant's notification list, linked to report name."""
         target = (self.opts.get('notify_service') or '').strip()
+        link = self.panel_path + ('/r/' + name if name else '') if self.panel_path else ''
         data = {'tag': tag, 'group': 'network-security', 'channel': 'Network security'}
-        if self.panel_path:
-            data['url'] = self.panel_path
-            data['clickAction'] = self.panel_path
+        if link:
+            data.update(url=link, clickAction=link, actions=[{'action': 'URI', 'title': 'Open full report', 'uri': link}])
         if quiet:
-            data['alert_once'] = True
-            data['push'] = {'interruption-level': 'passive'}
+            data.update(alert_once=True, channel='Network security updates', importance='low', push={'interruption-level': 'passive'})
         if high:
-            data['ttl'] = 0
-            data['priority'] = 'high'
+            data.update(ttl=0, priority='high')
+        panel = '\n'.join('- ' + x for x in lines) if len(lines) > 1 else ''.join(lines)
         try:
-            if target:
-                call(API, '/services/notify/' + target, {'title': title, 'message': message, 'data': data})
             call(API, '/services/persistent_notification/create', {
-                'title': title, 'notification_id': tag,
-                'message': panel or (time.strftime('%Y-%m-%d %H:%M') + ' - ' + message)})
-            log('PUSH %s | %s' % (title, message))
+                'title': title, 'notification_id': tag, 'message': panel + ('\n\n[Open full report](%s)' % link if link else '')})
+            if target:
+                call(API, '/services/notify/' + target, {'title': title, 'message': '\n'.join(lines), 'data': data})
+            log('PUSH%s %s | %s | %s' % (' (quiet)' if quiet else '', title, '; '.join(lines), link))
         except Exception as e:
             log('PUSH FAILED %s: %s' % (title, e))
 
-    def report_link(self):
-        return ' [Open detailed report](%s)' % self.panel_path if self.panel_path else ''
+    def lines_for(self, evs):
+        """One line per group of devices: address and name, what, level (and the confirmed site)."""
+        leases, notes = self.st['leases'], lookup.load_notes()
+        groups = {}
+        for g in report.items(evs):
+            what = groups.setdefault(tuple(sorted(g['devs'])), {'sev': g['sev'] or 9, 'sigs': [], 'sites': []})
+            what['sev'] = min(what['sev'], g['sev'] or 9)
+            for k, vals in (('sigs', [lookup.short_signature(g['sig'])]), ('sites', g['sites'] or [])):
+                what[k] += [v for v in vals if v not in what[k]]
+        out = []
+        for devs, w in sorted(groups.items(), key=lambda kv: kv[1]['sev']):
+            who = []
+            for d in devs:
+                n = lookup.device_name(d, leases, notes)
+                who.append('%s (%s)' % (d, n) if n else d)
+            line = '%s: %s, %s' % (', '.join(who), ', '.join(w['sigs'][:3]) + (' and %d more' % (len(w['sigs']) - 3) if len(w['sigs']) > 3 else ''),
+                                   lookup.level(w['sev']))
+            if self.opts.get('show_site') and w['sites']:
+                line += ', site: ' + ', '.join(w['sites'][:2])
+            out.append(line)
+        if len(out) > MAX_LINES:
+            out = out[:MAX_LINES] + ['%d more in the report' % (len(out) - MAX_LINES)]
+        return out
+
+    def events_of(self, devs, since):
+        return [e for e in self.st['events'] if e['ts'] >= since and (devs is None or e['dev'] in devs)]
+
+    def combine_seconds(self):
+        return int(self.opts.get('combine_minutes', 15)) * 60
+
+    def due_device(self, dev, d, now):
+        """A device reached the threshold: put it in today's notification or in the next one."""
+        if self.opts.get('one_per_day', True):
+            today = self.today(now)
+            if dev in today['devs']:
+                today['changed'] = True
+                d['since'] = 0
+            elif d['since'] >= int(self.opts.get('push_threshold', 5)):
+                today['devs'].append(dev)
+                today['changed'] = True
+                d['since'] = 0
+        elif d['since'] >= int(self.opts.get('push_threshold', 5)) and now - d['last_alert'] >= int(self.opts.get('quiet_hours', 6)) * 3600:
+            p = self.st['pending']
+            p.setdefault('start', now)
+            devs = p.setdefault('devs', [])
+            if dev not in devs:
+                devs.append(dev)
+
+    def today(self, now):
+        """The state of today's notification. One that was due but not sent at midnight moves to the new day."""
+        day, old = time.strftime('%Y-%m-%d', time.localtime(now)), self.st['today']
+        if old.get('day') != day:
+            late = bool(old.get('devs') and old.get('changed') and not old.get('sent'))
+            self.st['today'] = {'day': day, 'devs': old['devs'] if late else [], 'changed': late, 'sent': 0, 'lines': [], 'report': '',
+                                'since': old['since'] if late else time.mktime(time.localtime(now)[:3] + (0, 0, 0, 0, 0, -1))}
+        return self.st['today']
+
+    def flush(self, now):
+        """Sends what is due. Alerts still waiting for their DNS match are held back a few seconds."""
+        self.match_sites(now)
+        for item in [u for u in self.urgent if now - u[0] >= SETTLE]:
+            self.urgent.remove(item)
+            _t0, dev, sid = item
+            evs = [e for e in self.events_of([dev], now - 86400) if e['sid'] == sid]
+            name = self.write_report('high-' + dev, 'High severity alert', evs, now)
+            self.push('High severity alert', self.lines_for(evs), 'ids-high-%s-%s' % (dev, sid), name, high=True)
+        if self.waiting:
+            return
+        t = self.today(now)
+        if t['devs'] and t['changed'] and (not t['sent'] or now - t['sent'] >= self.combine_seconds()):
+            t['changed'] = False
+            name = self.write_report('day', 'Alerts', self.events_of(None, t['since']), now, name=t['report'] or None, since=t['since'])
+            lines = self.lines_for(self.events_of(t['devs'], t['since']))
+            if name and lines != t['lines']:
+                n = len(t['devs'])
+                self.push('Network alerts today: %d device%s' % (n, '' if n == 1 else 's'), lines, 'ids-day', name, quiet=bool(t['sent']))
+            t.update(sent=now, lines=lines, report=name or t['report'])
+        p = self.st['pending']
+        if p.get('devs') and now - p['start'] >= self.combine_seconds():
+            since = min(self.st['dev'][d].get('since_ts') or now for d in p['devs'])
+            evs = self.events_of(p['devs'], since)
+            name = self.write_report('alerts', 'Alerts', evs, now, since=since)
+            n = len(p['devs'])
+            self.push('Network alerts: %d device%s' % (n, '' if n == 1 else 's'), self.lines_for(evs), 'ids-' + time.strftime('%Y%m%d%H%M%S', time.localtime(now)), name)
+            for d in p['devs']:
+                self.st['dev'][d].update(since=0, since_ts=0, last_alert=now)
+            self.st['pending'] = {}
+
+    # ---------- which site ----------
+    def on_dns(self, line, path, off, now=None):
+        hit = names.parse_query(line)
+        if not hit or hit[0] == self.own or not self.net.is_local(hit[0]):
+            return
+        self.lookups.add(hit[0], hit[1], parse_ts(line.split(' ', 1)[0]) or now or time.time())
+        what = names.device_hint(hit[1])
+        le = self.st['leases'].get(hit[0])
+        if what and le and le.get('hint') != what:
+            le['hint'] = what
+            log('%s looks like a %s (asked for %s)' % (hit[0], what, hit[1]))
+
+    def match_sites(self, now):
+        """Finds the name behind the address of each new alert, from what the device just looked up."""
+        for item in [w for w in self.waiting if now - w[0] >= SETTLE]:
+            self.waiting.remove(item)
+            e = item[1]
+            asked = self.lookups.recent(e['dev'], e['ts'])
+            site = names.find_site(asked, e['other'], self.resolver) if self.resolver else None
+            if site:
+                e['site'] = site
+                log('%s is %s for %s' % (e['other'], site, e['dev']))
+            else:
+                e['near'] = asked[:3]
 
     # ---------- log tailing ----------
     def latest_files(self, name):
@@ -102,8 +211,9 @@ class Watcher:
             out[path.split(os.sep)[-3]] = path
         return out
 
-    def tail(self, key, path, handler, backfill=False):
-        """Feeds complete new lines to handler(line, path, offset). Follows day rollover."""
+    def tail(self, key, path, handler, now, backfill=False, recent_only=False):
+        """Feeds complete new lines to handler(line, path, offset, now). Follows day rollover.
+        recent_only skips to the last READ_CAP bytes after a long stop; old DNS lookups are no use."""
         t = self.st['tails'].get(key)
         if t is None:
             try:
@@ -113,14 +223,16 @@ class Watcher:
             t = self.st['tails'][key] = {'file': path, 'pos': max(0, size - READ_CAP) if backfill else size}
             log('following %s from byte %d' % (path, t['pos']))
         if t['file'] != path:
-            while self._read(t, handler):
+            while self._read(t, handler, now):
                 pass
             log('day rollover: %s -> %s' % (t['file'], path))
             t['file'], t['pos'] = path, 0
-        while self._read(t, handler):
+        if recent_only and os.path.exists(path):
+            t['pos'] = max(t['pos'], os.path.getsize(path) - READ_CAP)
+        while self._read(t, handler, now):
             pass
 
-    def _read(self, t, handler):
+    def _read(self, t, handler, now):
         path = t['file']
         try:
             size = os.path.getsize(path)
@@ -139,7 +251,7 @@ class Watcher:
         off = t['pos']
         for raw in chunk[:end].split(b'\n'):
             try:
-                handler(raw.decode('utf-8', 'replace'), path, off)
+                handler(raw.decode('utf-8', 'replace'), path, off, now)
             except Exception as e:
                 log('could not handle a line in %s at %d: %s' % (path, off, e))
             off += len(raw) + 1
@@ -162,9 +274,10 @@ class Watcher:
         if not dev:
             return None
         a = ev.get('alert', {})
-        return {'ts': parse_ts(ev.get('timestamp')) or now, 'dev': dev, 'other': other,
+        started = (ev.get('flow') or {}).get('src_ip')
+        return {'ts': parse_ts(ev.get('timestamp')) or now, 'dev': dev, 'init': ('out' if started == dev else 'in') if started else '', 'other': other,
                 'sid': str(a.get('signature_id', '0')), 'sig': a.get('signature', 'unknown signature'),
-                'sev': a.get('severity'), 'cat': a.get('category', ''), 'proto': ev.get('proto', ''),
+                'sev': a.get('severity'), 'act': a.get('action', ''), 'cat': a.get('category', ''), 'proto': ev.get('proto', ''),
                 'app': ev.get('app_proto', ''),
                 'port': ev.get('dest_port') if dev == ev.get('src_ip') else ev.get('src_port'),
                 'q': query_of(ev), 'meta': a.get('metadata') or {}, 'file': path, 'off': off}
@@ -174,40 +287,31 @@ class Watcher:
         if not rec:
             return
         dev, other, sid, sig, ts = rec['dev'], rec['other'], rec['sid'], rec['sig'], rec['ts']
+        asked = [q.partition(' (')[0] for q in rec['q'].split(', ') if q]
+        if dev == self.own and asked and all(self.resolver.asked_recently(q.lower(), now) for q in asked):
+            log('ignored: %s, caused by CrysLog checking %s' % (sig, rec['q']))
+            return
+        if not asked and not self.net.is_local(other):
+            self.waiting.append((now, rec))
         a = ev.get('alert', {})
         self.st['events'].append(rec)
         d = self.st['dev'].setdefault(dev, {})
-        for k in ('total', 'since', 'day', 'last_alert', 'last_upd'):
+        for k in ('total', 'since', 'day', 'last_alert', 'since_ts'):
             d.setdefault(k, 0)
         d['total'] += 1
         d['since'] += 1
         d['day'] += 1
-        s = d.setdefault('sigs', {}).setdefault(sig, {'n': 0, 'sev': a.get('severity'), 'others': [], 'first': ts})
-        s['n'] += 1
-        s['last'] = ts
-        if other not in s['others'] and len(s['others']) < 5:
-            s['others'].append(other)
+        d.pop('sigs', None)  # kept by 1.2.6 and older
         log('ALERT %s <-> %s sid %s "%s" sev %s%s' % (dev, other, sid, sig, a.get('severity'),
                                                      (' q ' + rec['q']) if rec['q'] else ''))
-        detail = 'Latest: %s (other end %s). Total so far: %d.' % (sig, other, d['total'])
-        quiet_s = int(self.opts.get('quiet_hours', 6)) * 3600
+        if d['since'] == 1 or not d['since_ts']:
+            d['since_ts'] = ts
         if a.get('severity') == 1:
             seen = d.setdefault('high', {})
-            if now - seen.get(sid, 0) >= quiet_s:
+            if now - seen.get(sid, 0) >= int(self.opts.get('quiet_hours', 6)) * 3600:
                 seen[sid] = now
-                self.device_report(dev, now)
-                self.push('HIGH severity alert: device %s' % dev, '%s. Other end: %s.' % (sig, other),
-                          'ids-high-%s-%s' % (dev, sid), high=True)
-        if d['since'] >= int(self.opts.get('push_threshold', 5)) and now - d['last_alert'] >= quiet_s:
-            self.device_report(dev, now)
-            self.push('Device %s: %d flagged connection attempts' % (dev, d['since']), detail, 'ids-dev-' + dev)
-            d['since'] = 0
-            d['last_alert'] = now
-            d['last_upd'] = now
-        elif d['last_alert'] and now - d['last_alert'] < quiet_s and now - d['last_upd'] >= UPDATE_EVERY:
-            self.device_report(dev, now)
-            self.push('Device %s: %d more flagged attempts' % (dev, d['since']), detail, 'ids-dev-' + dev, quiet=True)
-            d['last_upd'] = now
+                self.urgent.append((now, dev, sid))
+        self.due_device(dev, d, now)
 
     # ---------- filterlog (DoH / DoT detect rules) ----------
     def on_filterlog(self, line, path, off, now=None):
@@ -255,11 +359,16 @@ class Watcher:
         ts = parse_ts(line.split(' ', 1)[0]) or now or time.time()
         le = self.st['leases'].get(ip)
         if not le or le.get('mac') != mac.lower():
-            le = self.st['leases'][ip] = {'mac': mac.lower(), 'name': '', 'first': ts}
+            known = self.st.setdefault('names', {}).get(mac.lower()) or {}
+            le = self.st['leases'][ip] = {'mac': mac.lower(), 'name': known.get('name', ''), 'first': ts}
+            if known.get('hint'):
+                le['hint'] = known['hint']
             log('DHCP %s = %s%s' % (ip, mac.lower(), (' (%s)' % name) if name else ''))
         if name:
             le['name'] = name
         le['last'] = ts
+        if le.get('name') or le.get('hint'):
+            self.st.setdefault('names', {})[le['mac']] = {k: le[k] for k in ('name', 'hint') if le.get(k)}
 
     # ---------- earlier logs ----------
     def backfill(self, now=None):
@@ -314,7 +423,7 @@ class Watcher:
         for day, de in sorted(byday.items()):
             de.sort(key=lambda e: e['ts'])
             try:
-                name = report.save('earlier', 'Alerts found in the stored logs for %s' % day, de, st, self.opts, de[-1]['ts'])
+                name = report.save('earlier', 'Found in earlier logs', de, st, self.opts, de[-1]['ts'])
                 written.append(name)
                 log('earlier logs: report %s written (%d alerts, no notification)' % (name, len(de)))
             except Exception as e:
@@ -324,16 +433,11 @@ class Watcher:
         return written
 
     # ---------- reports ----------
-    def device_report(self, dev, now):
-        since = self.st.get('summary_from') or (now - 86400)
-        evs = [e for e in self.st['events'] if e['dev'] == dev and e['ts'] >= since]
-        self.write_report('device-' + dev, 'Alerts for device %s since %s' % (dev, hm(since)), evs, now)
-
-    def write_report(self, kind, title, evs, now, detect_all=None):
+    def write_report(self, kind, title, evs, now, detect_all=None, name=None, since=None):
         if not evs and detect_all is None:
             return None
         try:
-            name = report.save(kind, title, evs, self.st, self.opts, now, detect_all)
+            name = report.save(kind, title, evs, self.st, self.opts, now, detect_all, name, since)
             log('report written: %s (%d alerts, %d DoH/DoT)' % (name, len(evs), len(detect_all or [])))
             return name
         except Exception as e:
@@ -356,70 +460,47 @@ class Watcher:
         if first:
             self.st['summary_from'] = now
             return
-        rows = sorted(((d.get('day', 0), ip) for ip, d in self.st['dev'].items() if d.get('day', 0)), reverse=True)
-        lines, short = [], []
-        evs = [e for e in self.st['events'] if e['ts'] >= since] if rows else []
+        alerted = any(d.get('day') for d in self.st['dev'].values())
+        evs = [e for e in self.st['events'] if e['ts'] >= since] if alerted else []
         det = [d for d in self.st['detect_events'] if since <= d.get('ts', 0) <= now]
         # A summary report goes on the dashboard whenever there was activity (alerts or DoH/DoT).
-        if evs or det:
-            self.write_report('summary', '%s summary: %s to %s' % (period, hm(since), hm(now)), evs, now, det)
-        if rows:
-            total = sum(n for n, ip in rows)
-            lines.append('**%d flagged alerts from %d device(s) since the last summary.** Nothing was blocked.' % (total, len(rows)))
-            for n, ip in rows[:10]:
-                sigs = self.st['dev'][ip].get('sigs', {})
-                top = sorted(sigs.items(), key=lambda kv: -kv[1]['n'])
-                lines.append('')
-                name = self.st['leases'].get(ip, {}).get('name')
-                lines.append('**Device %s%s** - %d alert(s)%s' % (ip, (' (%s)' % name) if name else '', n, self.report_link()))
-                for sname, v in top[:6]:
-                    lines.append('- %dx %s (severity %s; other end: %s; %s to %s)' % (
-                        v['n'], sname, v.get('sev'), ', '.join(v['others']) or 'unknown', hm(v['first']), hm(v.get('last'))))
-                short.append('%s: %d (%s)' % (ip, n, top[0][0] if top else 'no detail'))
-            lines.append('')
-            lines.append('Severity 1 is the most serious, 3 the least. The detailed report has the domains, '
-                         'device names, rule details and the matching raw log lines.')
-        for kind in ('doh', 'dot'):
-            rows_k = sorted(((v.get('n', 0), ip) for ip, v in self.st['detect'].get(kind, {}).items() if v.get('n')), reverse=True)
-            if not rows_k:
-                continue
-            label = 'DNS-over-HTTPS' if kind == 'doh' else 'DNS-over-TLS'
-            if lines:
-                lines.append('')
-            lines.append('**%s: %d connection(s) from %d device(s) since the last summary.** Logged only, not blocked.' % (
-                label, sum(n for n, ip in rows_k), len(rows_k)))
-            for n, ip in rows_k[:10]:
-                v = self.st['detect'][kind][ip]
-                lines.append('- %s: %d connection(s) to %s (%s to %s)' % (
-                    ip, n, ', '.join(v['dsts']) or 'unknown', hm(v['first']), hm(v['last'])))
-            short.append('%s: ' % ('DoH' if kind == 'doh' else 'DoT') + ', '.join('%s %d' % (ip, n) for n, ip in rows_k[:5]))
+        name = self.write_report('summary', '%s summary: %s to %s' % (period, hm(since), hm(now)), evs, now, det, since=since) if evs or det else None
+        lines = self.lines_for(evs)
+        if det and not evs:
+            n = len({d.get('src') for d in det})
+            lines.append('Encrypted DNS: %d connection%s from %d device%s' % (len(det), '' if len(det) == 1 else 's', n, '' if n == 1 else 's'))
         mode = self.opts.get('summary_push') or 'alerts'
-        if (mode == 'alerts' and rows) or (mode == 'activity' and lines):
-            self.push('Network security %s summary' % period.lower(), '; '.join(short)[:400], 'ids-summary', quiet=True, panel='\n'.join(lines))
+        if (mode == 'alerts' and evs) or (mode == 'activity' and lines):
+            n = len({e['dev'] for e in evs})
+            self.push('%s network summary%s' % (period, ': %d device%s' % (n, '' if n == 1 else 's') if n else ''), lines, 'ids-summary', name, quiet=True)
         self.st['detect'] = {}
         self.st['summary_from'] = now
         for d in self.st['dev'].values():
             d['day'] = 0
-            d['sigs'] = {}
 
     # ---------- housekeeping ----------
     def prune(self, now):
-        keep_from = min(now - KEEP_SECONDS, self.st.get('summary_from') or now)
-        for k in ('events', 'detect_events'):
+        for k, seconds in KEEP_SECONDS.items():
+            keep_from = min(now - seconds, self.st.get('summary_from') or now)
             evs = [e for e in self.st[k] if e.get('ts', 0) >= keep_from]
             self.st[k] = evs[-KEEP_EVENTS:]
+        self.lookups.prune(now)
         report.prune(int(self.opts.get('report_retention_days', 30)), now)
 
     def step(self, now=None):
         now = now or time.time()
+        for name in DNS_LOGS:  # first, so the names are known when an alert arrives
+            for host, path in self.latest_files(name).items():
+                self.tail('%s|names|%s' % (host, name), path, self.on_dns, now, recent_only=True)
         for host, path in self.latest_files('suricata.log').items():
-            self.tail(host + '|suricata', path, self.on_suricata)
+            self.tail(host + '|suricata', path, self.on_suricata, now)
         if self.rules:
             for host, path in self.latest_files('filterlog.log').items():
-                self.tail(host + '|filterlog', path, self.on_filterlog)
+                self.tail(host + '|filterlog', path, self.on_filterlog, now)
         for name in DHCP_LOGS:
             for host, path in self.latest_files(name).items():
-                self.tail(host + '|' + name, path, self.on_dhcp, backfill=True)
+                self.tail(host + '|' + name, path, self.on_dhcp, now, backfill=True)
+        self.flush(now)
         self.summary(now)
 
 
@@ -466,7 +547,7 @@ def first_start_sidebar(info):
         return
     if not info.get('ingress_panel'):
         try:
-            call(SUPERVISOR, '/addons/self/options', {'ingress_panel': True}, method='POST')
+            supervisor('/addons/self/options', {'ingress_panel': True}, 'POST')
             log('first start: turned on "Show in sidebar"')
         except Exception as e:
             log('first start: could not turn on "Show in sidebar": %s' % e)
@@ -486,7 +567,7 @@ def main():
     except Exception as e:
         log('time zone lookup failed: %s' % e)
     try:
-        info = call(SUPERVISOR, '/addons/self/info')['data']
+        info = supervisor('/addons/self/info')['data']
         w.panel_path = '/app/' + info['slug']
         first_start_sidebar(info)
     except Exception as e:

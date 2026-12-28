@@ -3,8 +3,9 @@
 set -u
 LOG_ROOT=/share/syslog
 mkdir -p "$LOG_ROOT" /data/reports /config/certs
+python3 -I /app/migrate.py
 python3 -I /app/render_conf.py || { echo "configuration error, see above"; sleep 60; exit 1; }
-RETENTION=$(python3 -I -c 'import json;print(int(json.load(open("/data/options.json")).get("log_retention_days",90)))')
+RETENTION=$(python3 -I -c 'import sys;sys.path.insert(0,"/app");import common;print(int(common.load_options()["log_retention_days"]))')
 echo "log retention: $RETENTION days"
 ( while true; do
   find "$LOG_ROOT" -type f -name '*.log' -mtime +1 -exec gzip -f {} \; 2>/dev/null

@@ -2,9 +2,8 @@
 
 A report is saved under /data/reports as data (JSON): the alerts, the device facts and the raw
 log lines as they were when it was made. The page is rendered when it is opened, so every report
-always uses the current layout and the current descriptions. The report server wraps it in a page. Each device gets a section with its name, MAC, the alert groups (what the rule means,
-which domains, which other ends, when), nearby DoH/DoT hits from the same device, and the
-matching raw log lines starting at the first relevant entry.
+always uses the current layout and descriptions. blocks() turns the data into headings, tables and
+raw log text; the page (to_html) and the PDF (pdf.py) are both drawn from those blocks.
 """
 import gzip
 import json
@@ -18,7 +17,6 @@ from common import REPORTS
 
 RAW_LINES = 40
 RAW_SCAN = 8 << 20
-HITS_PER_GROUP = 50
 NAME_RE = re.compile(r'^[0-9]{8}-[0-9]{6}-[a-z0-9.:_-]{1,80}\.html$')
 
 
@@ -61,128 +59,207 @@ def raw_excerpt(path, off, dev, sid, limit=RAW_LINES):
     return path, out
 
 
-def _hit_rows(ges, notes, trackers):
-    """Hits grouped by name, other end and port, so each fact appears once."""
-    groups = {}
-    for e in ges:
-        names = [p for p in (e.get('q') or '').split(', ') if p] or ['']
-        for q in names:
-            host, _, rr = q.partition(' (')
-            key = (host, str(e.get('other', '')), str(e.get('port') or ''),
-                   ' / '.join(x for x in (e.get('proto', ''), e.get('app', '')) if x))
-            g = groups.setdefault(key, {'n': 0, 'first': e['ts'], 'last': e['ts'], 'types': []})
-            g['n'] += 1
-            g['last'] = e['ts']
-            rr = rr.rstrip(')')
-            if rr and rr not in g['types']:
-                g['types'].append(rr)
+def _span(a, b, day_only):
+    """Short time or time range; the weekday is left out when the whole report is one day."""
+    f = '%H:%M' if day_only else '%a %H:%M'
+    x, y = time.strftime(f, time.localtime(a)), time.strftime(f, time.localtime(b))
+    if x == y:
+        return x
+    if time.localtime(a)[:3] == time.localtime(b)[:3]:
+        y = time.strftime('%H:%M', time.localtime(b))
+    return '%s to %s' % (x, y)
+
+
+def _base(host):
+    """The registered part of a name, good enough for grouping (a.b.example.com -> example.com)."""
+    p = host.split('.')
+    n = 3 if len(p) > 2 and len(p[-1]) == 2 and len(p[-2]) <= 3 else 2
+    return '.'.join(p[-n:])
+
+
+def _hosts(e):
+    return [q.partition(' (')[0] for q in (e.get('q') or '').split(', ') if q]
+
+
+def items(evs):
+    """Alerts grouped into things that happened: same rule and same address (or site), all devices together.
+    The most serious come first, then the most frequent."""
+    out = {}
+    for e in evs:
+        hosts = _hosts(e)
+        key = (e['sid'], _base(hosts[0]) if hosts else e.get('other', ''))
+        g = out.setdefault(key, {'sid': e['sid'], 'sig': e['sig'], 'sev': e.get('sev'), 'evs': [], 'hosts': [], 'devs': [],
+                                 'others': [], 'sites': [], 'near': []})
+        g['evs'].append(e)
+        for k, vals in (('hosts', hosts), ('devs', [e['dev']]), ('others', [e.get('other', '')]),
+                        ('sites', [e.get('site')]), ('near', e.get('near') or [])):
+            g[k] += [v for v in vals if v and v not in g[k]]
+    return sorted(out.values(), key=lambda g: (g['sev'] or 9, -len(g['evs']), g['evs'][0]['ts']))
+
+
+def worst(evs):
+    sev = min([e.get('sev') or 9 for e in evs], default=None)
+    return lookup.level(sev) if sev is not None else 'Quiet'
+
+
+def _where(g, notes, trackers):
+    """(main text, detail) for the address or site of an item."""
+    e = g['evs'][0]
+    port = 'port %s' % e['port'] if e.get('port') else ''
+    if g['hosts']:
+        main = g['hosts'][0] if len(g['hosts']) == 1 else '%s (%d names)' % (_base(g['hosts'][0]), len(g['hosts']))
+        desc = []
+        for h in g['hosts']:
+            desc += [d.rstrip('.') for d in lookup.describe_domain(h, notes, trackers) if d.rstrip('.') not in desc]
+        more = [', '.join(g['hosts'][:8]) + (' and %d more' % (len(g['hosts']) - 8) if len(g['hosts']) > 8 else '')] if len(g['hosts']) > 1 else []
+        return main, '; '.join(more + desc)
+    sub = [port] if port else []
+    if g['sites']:
+        main = ', '.join(g['sites'][:3])
+        sub.insert(0, ', '.join(g['others']))
+        for h in g['sites']:
+            sub += [d.rstrip('.') for d in lookup.describe_domain(h, notes, trackers) if d.rstrip('.') not in sub]
+    else:
+        main = ', '.join(g['others']) or 'unknown'
+        if g['near']:
+            sub.append('not confirmed, looked up just before: ' + ', '.join(g['near'][:3]))
+    if any(x.get('init') == 'in' for x in g['evs']):
+        sub.append('started from the outside')
+    return main, '; '.join(sub)
+
+
+def _who(dev, leases, notes):
+    name = lookup.device_name(dev, leases, notes)
+    return {'t': dev, 'sub': name} if name else dev
+
+
+def _device_rows(evs, leases, notes):
     rows = []
-    for (host, other, port, proto), g in groups.items():
-        desc = '; '.join(d.rstrip('.') for d in lookup.describe_domain(host, notes, trackers)) if host else ''
-        rows.append({'host': host, 'types': ', '.join(g['types']), 'desc': desc, 'other': other, 'port': port,
-                     'proto': proto, 'n': g['n'], 'first': g['first'], 'last': g['last']})
-    rows.sort(key=lambda r: (r['desc'] == '', r['desc'], r['host'], r['first']))
+    for dev in sorted({e['dev'] for e in evs}, key=lambda d: -sum(1 for e in evs if e['dev'] == d)):
+        le = leases.get(dev) or {}
+        mac = le.get('mac', '')
+        kind = ('private (phone, tablet or laptop)' if lookup.is_random_mac(mac) else 'fixed') if mac else ''
+        seen = '%s to %s' % (_t(le['first'])[5:16], _t(le['last'])[5:16]) if le.get('first') and le.get('last') else 'not in the DHCP log'
+        rows.append([dev, lookup.device_name(dev, leases, notes) or 'no name', {'t': mac or 'unknown', 'sub': kind}, seen,
+                     str(sum(1 for e in evs if e['dev'] == dev))])
     return rows
 
 
-def _when(a, b):
-    return _t(a) if int(a) == int(b) else '%s to %s' % (_t(a), time.strftime('%H:%M:%S', time.localtime(b)))
+def _rule_rows(evs, notes):
+    rows, seen = [], set()
+    for e in sorted(evs, key=lambda e: e.get('sev') or 9):
+        if e['sid'] in seen:
+            continue
+        seen.add(e['sid'])
+        m = e.get('meta') or {}
+        get = lambda k: ', '.join(map(str, m.get(k) or [])).replace('_', '-')  # noqa: E731
+        extra = ['%s: %s' % (t, get(k)) for k, t in (('malware_family', 'Family'), ('attack_target', 'Target')) if get(k) not in ('', 'Any')]
+        rows.append([e['sid'], {'t': e['sig'], 'sub': '; '.join([e.get('cat') or ''] + extra).strip('; ')},
+                     ' '.join(lookup.explain_signature(e['sig'], e['sid'], notes)) or 'No explanation available.',
+                     get('confidence') or (get('confidence_level') + '%' if get('confidence_level') else '-'), get('updated_at') or '-'])
+    return rows
 
 
-def device_block(dev, evs, st, opts, notes, trackers, raws=None):
-    h = []
-    lease = st.get('leases', {}).get(dev, {})
-    mac = lease.get('mac', '')
-    label = notes.get('devices', {}).get(mac) if mac else None
-    name = lease.get('name') or ''
-    h.append('<section id="dev-%s"><h2>Source Device</h2>' % escape(dev))
-    h.append('<table class="kv">')
-    h.append('<tr><th>Address</th><td>%s</td></tr>' % escape(dev))
-    if label:
-        h.append('<tr><th>Your note</th><td>%s</td></tr>' % escape(label))
-    h.append('<tr><th>DHCP name</th><td>%s</td></tr>' % escape(name or 'not seen in DHCP logs'))
-    if mac:
-        h.append('<tr><th>MAC</th><td>%s%s</td></tr>' % (escape(mac), ' <span class="tag">randomized / private address, '
-                 'likely a phone, tablet or laptop; may be a guest</span>' if lookup.is_random_mac(mac) else ''))
-        h.append('<tr><th>Lease seen</th><td>%s to %s</td></tr>' % (_t(lease.get('first', 0)), _t(lease.get('last', 0))))
-    h.append('<tr><th>Alerts</th><td>%d</td></tr></table>' % len(evs))
-
+def _detect_rows(detect, leases, notes, one_day):
     groups = {}
-    for e in evs:
-        groups.setdefault(e['sid'], []).append(e)
-    for sid, ges in sorted(groups.items(), key=lambda kv: -len(kv[1])):
-        g0 = ges[0]
-        h.append('<h2>Detection Data</h2><table class="kv">')
-        h.append('<tr><th>Signature</th><td><b>%s</b> (%d hit%s)</td></tr>' % (escape(g0['sig']), len(ges), '' if len(ges) == 1 else 's'))
-        h.append('<tr><th>Rule</th><td>sid %s, severity %s%s</td></tr>' % (
-            escape(sid), escape(str(g0.get('sev'))), (', category ' + escape(g0['cat'])) if g0.get('cat') else ''))
-        for text in lookup.explain_signature(g0['sig'], sid, notes):
-            h.append('<tr><th>Meaning</th><td>%s</td></tr>' % escape(text))
-        meta = g0.get('meta') or {}
-        for k in ('signature_severity', 'confidence', 'attack_target', 'malware_family', 'former_category', 'created_at', 'updated_at'):
-            if meta.get(k):
-                h.append('<tr><th>%s</th><td>%s</td></tr>' % (escape(k.replace('_', ' ').capitalize()), escape(', '.join(map(str, meta[k])))))
-        h.append('<tr><th>When</th><td>%s</td></tr></table>' % _when(ges[0]['ts'], ges[-1]['ts']))
+    for d in detect:
+        groups.setdefault((d.get('src', ''), d.get('label') or d.get('kind', '').upper()), []).append(d)
+    rows = []
+    for (src, lab), ds in sorted(groups.items(), key=lambda kv: -len(kv[1])):
+        servers = sorted({x.get('dst', '') for x in ds})
+        rows.append([src, lookup.device_name(src, leases, notes) or 'no name', lab, str(len(ds)),
+                     ', '.join(servers[:6]) + (' and %d more' % (len(servers) - 6) if len(servers) > 6 else ''),
+                     _span(ds[0]['ts'], ds[-1]['ts'], one_day)])
+    return rows
 
-        rows = _hit_rows(ges, notes, trackers)
-        shown = rows[:HITS_PER_GROUP]
-        same = {k: len({r[k] for r in shown}) == 1 for k in ('other', 'port', 'proto')}
-        day = len({time.strftime('%Y%m%d', time.localtime(r['first'])) for r in shown}) == 1
-        cols = [('Name', None), ('What it is', None), ('Count', None), ('Time' if day else 'When', None)]
-        cols += [(t, k) for t, k in (('Other end', 'other'), ('Port', 'port'), ('Protocol', 'proto')) if not same[k]]
-        common = ', '.join(x for x in (
-            ('to ' + shown[0]['other']) if same['other'] and shown[0]['other'] else '',
-            ('port ' + shown[0]['port']) if same['port'] and shown[0]['port'] else '',
-            shown[0]['proto'] if same['proto'] and shown[0]['proto'] else '') if x)
-        h.append('<h3>Hits</h3>')
-        if common or day:
-            h.append('<p class="muted">All hits%s%s.</p>' % ((' ' + escape(common)) if common else '',
-                     (' on ' + time.strftime('%a %Y-%m-%d', time.localtime(shown[0]['first']))) if day else ''))
-        h.append('<table class="hits"><tr>%s</tr>' % ''.join('<th>%s</th>' % t for t, k in cols))
-        fmt = (lambda a, b: time.strftime('%H:%M:%S', time.localtime(a)) + (
-            '' if int(a) == int(b) else time.strftime(' to %H:%M:%S', time.localtime(b)))) if day else _when
-        i = 0
-        while i < len(shown):
-            j = i
-            while j + 1 < len(shown) and shown[j + 1]['desc'] == shown[i]['desc'] and shown[i]['desc']:
-                j += 1
-            for k in range(i, j + 1):
-                r = shown[k]
-                cells = ['<td>%s%s</td>' % (escape(r['host']), (' <span class="muted">(%s)</span>' % escape(r['types'])) if r['types'] else '')]
-                if k == i:
-                    text = escape(r['desc']) if r['desc'] else '<i>unknown, not in your notes or the tracker list</i>'
-                    cells.append('<td rowspan="%d">%s</td>' % (j - i + 1, text))
-                cells.append('<td>%d</td><td>%s</td>' % (r['n'], fmt(r['first'], r['last'])))
-                cells += ['<td>%s</td>' % escape(r[key]) for t, key in cols[4:]]
-                h.append('<tr>%s</tr>' % ''.join(cells))
-            i = j + 1
-        h.append('</table>')
-        if len(rows) > HITS_PER_GROUP:
-            h.append('<p class="muted">%d more rows not shown.</p>' % (len(rows) - HITS_PER_GROUP))
 
-        if raws is not None and '%s|%s' % (dev, sid) in raws:
-            path, raw = raws['%s|%s' % (dev, sid)]
+KIND_TITLES = {'summary': 'Daily summary', 'summary-weekly': 'Weekly summary', 'earlier': 'Found in earlier logs',
+               'day': 'Alerts today', 'alerts': 'Alerts', 'high': 'High severity alert'}
+
+
+def blocks(d):
+    """The report as a list of plain blocks. The page and the PDF are both drawn from these."""
+    notes, trackers = lookup.load_notes(), lookup.load_trackers()
+    leases, evs = d.get('leases', {}), d.get('events', [])
+    every = d.get('detect_all') or []
+    near = [] if every else d.get('detect_events') or []
+    times = [e['ts'] for e in evs] + [x['ts'] for x in every]
+    since, until = d.get('since') or min(times, default=d.get('now', 0)), d.get('now', 0)
+    one_day = len({time.localtime(t)[:3] for t in times}) <= 1
+    title = d.get('heading') or d.get('title', '').split(':')[0] or 'Report'
+    n_dev, blocked = len({e['dev'] for e in evs}), sum(1 for e in evs if e.get('act') == 'blocked')
+    out = [('head', title, [
+        ('Generated', _t(d.get('now', 0))), ('Covers', '%s to %s' % (time.strftime('%a %d %b %H:%M', time.localtime(since)),
+                                                                     time.strftime('%a %d %b %H:%M', time.localtime(until)))),
+        ('Highest level', {'level': worst(evs)}), ('Alerts', '%d from %d device%s' % (len(evs), n_dev, '' if n_dev == 1 else 's') if evs else 'none'),
+        ('Encrypted DNS', '%d connection%s' % (len(every or near), '' if len(every or near) == 1 else 's') if every or near else 'none'),
+        ('Blocked', '%d of these alerts' % blocked if blocked else 'nothing, alerts are only logged')])]
+    if evs:
+        rows = []
+        for g in items(evs):
+            main, sub = _where(g, notes, trackers)
+            who = [_who(x, leases, notes) for x in g['devs']]
+            rows.append([{'level': lookup.level(g['sev'])}, lookup.short_signature(g['sig'], 60), {'list': who}, {'t': main, 'sub': sub},
+                         str(len(g['evs'])), _span(g['evs'][0]['ts'], g['evs'][-1]['ts'], one_day)])
+        out += [('h', 'What happened'), ('table', [('Level', 8), ('Alert', 21), ('Device', 20), ('Where to', 32), ('Hits', 5), ('Time', 14)], rows),
+                ('h', 'Devices'), ('table', [('Address', 13), ('Name', 21), ('MAC', 34), ('On the network', 25), ('Alerts', 7)],
+                                   _device_rows(evs, leases, notes)),
+                ('h', 'Rules'), ('table', [('Rule', 10), ('Full name', 34), ('Meaning', 34), ('Sure', 9), ('Updated', 13)], _rule_rows(evs, notes))]
+    if every or near:
+        out += [('h', 'Encrypted DNS' if every else 'Encrypted DNS close to the alerts'),
+                ('table', [('Device', 13), ('Name', 21), ('Type', 7), ('Count', 7), ('Servers', 34), ('Time', 18)],
+                 _detect_rows(every or near, leases, notes, one_day))]
+    if not evs and not every:
+        out.append(('note', 'Nothing detected: no alerts and no encrypted DNS connections.'))
+    if evs:
+        raw = []
+        for g in items(evs):
+            for dev in g['devs']:
+                key = '%s|%s' % (dev, g['sid'])
+                path, lines = (d.get('raws') or {}).get(key) or ('', [])
+                if key not in [r[0] for r in raw]:
+                    raw.append((key, '%s, rule %s, from %s' % (dev, g['sid'], path) if path else '%s, rule %s' % (dev, g['sid']),
+                                '\n'.join(lines) or 'The log file is no longer available.'))
+        out += [('h', 'Raw log')] + [('raw', cap, text) for _k, cap, text in raw]
+    out.append(('foot', 'Tracker list: %s.' % ('%d domains, Disconnect tracking protection list, CC BY-NC-SA 4.0' % len(trackers)
+                                              if trackers else 'not loaded')))
+    return out
+
+
+def badge(level):
+    return '<span class="lv %s">%s</span>' % (level.lower(), level)
+
+
+def _cell(c):
+    if isinstance(c, str):
+        return escape(c)
+    if 'level' in c:
+        return badge(c['level'])
+    if 'list' in c:
+        return ''.join('<div>%s</div>' % _cell(x) for x in c['list'])
+    return escape(c['t']) + ('<small>%s</small>' % escape(c['sub']) if c.get('sub') else '')
+
+
+def to_html(bl):
+    h = []
+    for b in bl:
+        if b[0] == 'head':
+            h.append('<h1 class="rt">%s</h1><table class="head">' % escape(b[1]))
+            for i in range(0, len(b[2]), 2):
+                h.append('<tr>%s</tr>' % ''.join('<th>%s</th><td>%s</td>' % (escape(k), _cell(v)) for k, v in b[2][i:i + 2]))
+            h.append('</table>')
+        elif b[0] == 'h':
+            h.append('<h2>%s</h2>' % escape(b[1]))
+        elif b[0] == 'table':
+            total = sum(w for _c, w in b[1])
+            h.append('<div class="wide"><table class="data"><tr>%s</tr>' % ''.join(
+                '<th style="width:%d%%">%s</th>' % (round(100 * w / total), escape(t)) for t, w in b[1]))
+            h += ['<tr>%s</tr>' % ''.join('<td>%s</td>' % _cell(c) for c in row) for row in b[2]]
+            h.append('</table></div>')
+        elif b[0] == 'raw':
+            h.append('<details><summary>%s</summary><pre>%s</pre></details>' % (escape(b[1]), escape(b[2])))
         else:
-            path, raw = raw_excerpt(g0['file'], g0['off'], dev, sid, len(ges))
-        raw = raw[:len(ges)]
-        h.append('<h2>Raw Logs</h2>')
-        h.append('<p class="muted">%d line%s, one per alert above%s, from the first relevant entry in %s.</p>' % (
-            len(raw), '' if len(raw) == 1 else 's', '' if len(raw) == len(ges) else
-            ' (%d of %d still in the log)' % (len(raw), len(ges)) if len(ges) <= RAW_LINES else ' (first %d)' % RAW_LINES,
-            escape(path)))
-        h.append('<details><summary>Show raw log lines</summary><pre>%s</pre></details>' % (
-            escape('\n'.join(raw)) or 'The log file is no longer available.'))
-
-    ctx = int(opts.get('context_minutes', 15)) * 60
-    lo, hi = evs[0]['ts'] - ctx, evs[-1]['ts'] + ctx
-    near = [d for d in st.get('detect_events', []) if d.get('src') == dev and lo <= d.get('ts', 0) <= hi]
-    if near:
-        h.append('<h3>Encrypted DNS from this device within %d minutes</h3><table class="hits">'
-                 '<tr><th>Time</th><th>Type</th><th>Server</th></tr>' % (ctx // 60))
-        for d in near[:HITS_PER_GROUP]:
-            h.append('<tr><td>%s</td><td>%s</td><td>%s</td></tr>' % (_t(d['ts']), escape(d.get('label', '')), escape(d.get('dst', ''))))
-        h.append('</table>')
-    h.append('</section>')
+            h.append('<p class="muted%s">%s</p>' % (' foot' if b[0] == 'foot' else '', escape(b[1])))
     return '\n'.join(h)
 
 
@@ -196,21 +273,33 @@ def _detect_part(detect):
 
 
 def label_for(kind, evs, st, detect=None):
-    devs = sorted({e['dev'] for e in evs})
-    n = len(evs)
-    if kind.startswith('summary') and not evs:
-        return ('Weekly' if kind == 'summary-weekly' else 'Daily') + ' summary: no alerts' + ('; ' + _detect_part(detect) if detect else ', nothing detected')
-    what = '%d alert%s' % (n, '' if n == 1 else 's')
-    if len(devs) == 1:
-        nm = st.get('leases', {}).get(devs[0], {}).get('name')
-        who = devs[0] + (' (%s)' % nm if nm else '')
-    else:
-        who = '%d devices' % len(devs)
-    head = {'summary': 'Daily summary', 'summary-weekly': 'Weekly summary', 'earlier': 'Found in earlier logs'}.get(kind, 'Device alert')
-    return head + ': %s from %s' % (what, who) + ('; ' + _detect_part(detect) if kind.startswith('summary') and detect else '')
+    """One line for the report lists: what happened, without repeating the kind or the level."""
+    det = _detect_part(detect) if kind.startswith('summary') and detect else ''
+    if not evs:
+        return 'No alerts' + ('; ' + det if det else '')
+    leases, notes = st.get('leases', {}), lookup.load_notes()
+    devs = list(dict.fromkeys(e['dev'] for e in evs))
+    names = ['%s (%s)' % (d, n) if n else d for d, n in ((d, lookup.device_name(d, leases, notes)) for d in devs)]
+    sigs = list(dict.fromkeys(lookup.short_signature(g['sig']) for g in items(evs)))
+    return '%s: %s%s%s' % (', '.join(names[:3]) + (' and %d more' % (len(names) - 3) if len(names) > 3 else ''), ', '.join(sigs[:3]),
+                           ' and %d more' % (len(sigs) - 3) if len(sigs) > 3 else '', '; ' + det if det else '')
 
 
-def snapshot(kind, title, evs, st, opts, now, detect_all=None):
+def summary_of(name, m):
+    """(level, title, text) for the report lists, also for reports made by older versions."""
+    d = m.get('data') or {}
+    kind = (m.get('kind') or name[16:-5]).split('-')[0]
+    if kind == 'summary' and (d.get('title') or '').startswith('Weekly'):
+        kind = 'summary-weekly'
+    title = KIND_TITLES.get(kind, 'Device alert')
+    if kind == 'day':
+        title = 'Alerts'
+    if not d:
+        return '', title, m.get('label') or name[16:-5].replace('-', ' ')
+    return worst(d.get('events', [])), title, label_for(kind, d.get('events', []), d, d.get('detect_all'))
+
+
+def snapshot(kind, title, evs, st, opts, now, detect_all=None, since=None):
     """Everything a report needs, frozen at the time it is made. detect_all (summaries only) is every
     DoH/DoT connection since the last summary, shown in its own section."""
     evs = sorted(evs, key=lambda e: e['ts'])
@@ -227,50 +316,14 @@ def snapshot(kind, title, evs, st, opts, now, detect_all=None):
     if evs:
         lo, hi = evs[0]['ts'] - ctx, evs[-1]['ts'] + ctx
         detect = [d for d in st.get('detect_events', []) if d.get('src') in devs and lo <= d.get('ts', 0) <= hi]
-    return {'title': title, 'now': now, 'events': evs,
+    return {'title': title, 'heading': KIND_TITLES.get(kind) if not title.startswith('Weekly') else 'Weekly summary',
+            'since': since, 'now': now, 'events': evs,
             'leases': {d: st.get('leases', {}).get(d, {}) for d in devs},
             'detect_events': detect, 'detect_all': detect_all, 'context_minutes': ctx // 60, 'raws': raws}
 
 
-def detect_section(detect, leases):
-    """All DoH/DoT connections since the last summary, one row per device and type."""
-    groups = {}
-    for d in detect:
-        groups.setdefault((d.get('src', ''), d.get('label') or d.get('kind', '').upper()), []).append(d)
-    h = ['<section><h2>Encrypted DNS (DoH/DoT) since the last summary</h2>',
-         '<p class="muted">%d connection%s from %d device%s. Logged only, not blocked.</p>' % (
-             len(detect), '' if len(detect) == 1 else 's', len({k[0] for k in groups}), '' if len({k[0] for k in groups}) == 1 else 's'),
-         '<table class="hits"><tr><th>Device</th><th>Type</th><th>Connections</th><th>Servers</th><th>First</th><th>Last</th></tr>']
-    for (src, lab), ds in sorted(groups.items(), key=lambda kv: -len(kv[1])):
-        nm = leases.get(src, {}).get('name')
-        servers = sorted({x.get('dst', '') for x in ds})
-        h.append('<tr><td>%s</td><td>%s</td><td>%d</td><td>%s</td><td>%s</td><td>%s</td></tr>' % (
-            escape(src + (' (%s)' % nm if nm else '')), escape(lab), len(ds), escape(', '.join(servers)),
-            _t(ds[0]['ts']), _t(ds[-1]['ts'])))
-    h.append('</table></section>')
-    return '\n'.join(h)
-
-
 def render_data(d):
-    notes = lookup.load_notes()
-    trackers = lookup.load_trackers()
-    st = {'leases': d.get('leases', {}), 'detect_events': d.get('detect_events', [])}
-    opts = {'context_minutes': d.get('context_minutes', 15)}
-    raws = {k: tuple(v) for k, v in (d.get('raws') or {}).items()}
-    devs = {}
-    for e in d.get('events', []):
-        devs.setdefault(e['dev'], []).append(e)
-    h = []
-    for dev, v in sorted(devs.items(), key=lambda kv: -len(kv[1])):
-        h.append(device_block(dev, v, st, opts, notes, trackers, raws))
-    if d.get('detect_all'):
-        h.append(detect_section(d['detect_all'], st['leases']))
-    elif 'detect_all' in d and not devs:
-        h.append('<section><h2>Nothing detected</h2><p>No IDS alerts and no DoH/DoT connections since the last summary.</p></section>')
-    h.append('<p class="muted foot">%s. Generated %s. Tracker list: %s.</p>' % (
-        escape(d.get('title', '')), _t(d.get('now', 0)), '%d domains, Disconnect tracking protection list, CC BY-NC-SA 4.0' % len(trackers)
-        if trackers else 'not loaded'))
-    return '\n'.join(h)
+    return to_html(blocks(d))
 
 
 def render(title, evs, st, opts, now):
@@ -284,16 +337,13 @@ def _write_json(path, obj):
     os.replace(tmp, path)
 
 
-def save(kind, title, evs, st, opts, now, detect_all=None):
+def save(kind, title, evs, st, opts, now, detect_all=None, name=None, since=None):
+    """Writes a report. With name (of an earlier report) that report is replaced, so it can grow in place."""
     os.makedirs(REPORTS, exist_ok=True)
-    name = safe_name(kind, now)
-    lk = kind if kind in ('summary', 'earlier') else 'device'
-    if kind == 'summary' and title.startswith('Weekly'):
-        lk = 'summary-weekly'
-    meta = {'label': label_for(lk, evs, st, detect_all), 'ts': now,
-            'alerts': len(evs), 'devices': sorted({e['dev'] for e in evs}),
-            'data': snapshot(kind, title, evs, st, opts, now, detect_all)}
-    _write_json(os.path.join(REPORTS, name[:-5] + '.json'), meta)
+    name = name or safe_name(kind, now)
+    _write_json(os.path.join(REPORTS, name[:-5] + '.json'), {
+        'kind': kind, 'label': label_for(kind, evs, st, detect_all), 'ts': now, 'alerts': len(evs), 'devices': sorted({e['dev'] for e in evs}),
+        'data': snapshot(kind.split('-')[0], title, evs, st, opts, now, detect_all, since)})
     return name
 
 
@@ -305,6 +355,12 @@ def meta(name):
         return {}
 
 
+def report_blocks(name):
+    """The report's blocks for the PDF, or None for a report saved as finished HTML before 1.2.1."""
+    d = meta(name).get('data')
+    return blocks(d) if d else None
+
+
 def body(name):
     """The report's HTML, rendered now from its data (reports from before 1.2.1 may be plain HTML)."""
     d = meta(name).get('data')
@@ -314,7 +370,7 @@ def body(name):
         return f.read()
 
 
-def _name_time(name):
+def name_time(name):
     try:
         return time.mktime(time.strptime(name[:15], '%Y%m%d-%H%M%S'))
     except ValueError:
@@ -329,7 +385,7 @@ def migrate(st, opts):
         m = meta(name)
         if m.get('data') or not os.path.exists(html):
             continue
-        ts = m.get('ts') or _name_time(name)
+        ts = m.get('ts') or name_time(name)
         kind = name[16:-5]
         evs = [e for e in st.get('events', []) if ts - 86400 <= e.get('ts', 0) <= ts + 1]
         if kind.startswith('device-'):
@@ -360,7 +416,7 @@ def list_reports():
 def prune(days, now):
     cutoff = now - days * 86400
     for n in list_reports():
-        ts = meta(n).get('ts') or _name_time(n)
+        ts = meta(n).get('ts') or name_time(n)
         if ts and ts < cutoff:
             for p in (os.path.join(REPORTS, n), os.path.join(REPORTS, n[:-5] + '.json')):
                 try:

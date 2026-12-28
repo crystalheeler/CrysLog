@@ -9,6 +9,7 @@ and turns Suricata IDS alerts into Home Assistant notifications, a daily summary
 |---|---|
 | Receiving and storing logs | Any device that sends syslog over TLS (RFC 5424) |
 | Alert pushes, summary, detail reports | Suricata EVE JSON alerts in the `suricata` program log (OPNsense, pfSense with Suricata, any Suricata host) |
+| Site names behind flagged addresses | DNS query log from Unbound or dnsmasq |
 | DoH / DoT sections | pf `filterlog` lines (OPNsense, pfSense) and the rule ids listed in `detect_rules` |
 | Device names | DHCP logs from ISC dhcpd, Kea or dnsmasq; or MAC names in `notes.json` |
 
@@ -22,40 +23,55 @@ and turns Suricata IDS alerts into Home Assistant notifications, a daily summary
 
 ## Options
 
-| Option | Meaning |
-|---|---|
-| `listen_port` | TLS syslog port (default 6514). |
-| `allowed_senders` | Sender IPs or networks to accept. Empty accepts any sender with a trusted client certificate. |
-| `lan_networks` | Your local networks (CIDR). Empty means all private address ranges. |
-| `gateway_addresses` | Addresses of the gateway itself, so it is never reported as the device. |
-| `notify_service` | Mobile app notify service, e.g. `mobile_app_my_phone`. Empty: Home Assistant notifications only. |
-| `push_threshold` | Flagged attempts from one device before a push (default 5). |
-| `quiet_hours` | Hours of silence per device after a push; its notification is updated without sound meanwhile. |
-| `summary_period` | `daily` (default) or `weekly`. A summary report is saved when there was activity (IDS alerts or DoH/DoT); nothing on a quiet day or week. |
-| `summary_weekday` | Day of the weekly summary (default `monday`). |
-| `summary_hour` | Local hour of the summary. |
-| `summary_push` | When the summary also sends a push: `alerts` (default, only real IDS alerts), `activity` (also DoH/DoT alone) or `off`. |
-| `log_retention_days` | Days to keep stored logs. |
-| `report_retention_days` | Days to keep detail reports. |
-| `context_minutes` | DoH/DoT hits from the same device within this many minutes of its alerts are shown on its report. |
-| `detect_rules` | Firewall rules that mark encrypted DNS: `id` (the rule id or uuid as it appears in filterlog), `kind` (`doh` or `dot`), `label`. |
-| `tracker_list` | Download a tracker list once a day to describe domains. Domains are only checked locally. |
-| `tracker_list_url` | HTTPS URL of a list in Disconnect `services.json` format. |
+The Configuration tab groups the options into sections. Settings of 1.2.6 and older move into them at the first start.
+
+| Section | Option | Meaning |
+|---|---|---|
+| Notifications | `notify_service` | Mobile app notify service, e.g. `mobile_app_my_phone`. Empty: Home Assistant notifications only. |
+| | `one_per_day` | One notification per day that sounds once and then updates itself without sound (default on). Off: a new notification for each busy period. |
+| | `combine_minutes` | Alerts within this many minutes go into one notification or update (default 15). |
+| | `push_threshold` | Alerts a device needs before it is included (default 5). High severity does not wait for this. |
+| | `quiet_hours` | Hours before the same high severity rule on the same device can notify again. With `one_per_day` off, also the silence per device. |
+| | `show_site` | Adds the confirmed site behind a flagged address to the notification (default off). Reports always show it. |
+| Summary | `summary_period` | `daily` (default) or `weekly`. A report is saved when there was activity (IDS alerts or DoH/DoT); nothing on a quiet day or week. |
+| | `summary_weekday` | Day of the weekly summary (default `monday`). |
+| | `summary_hour` | Local hour of the summary. |
+| | `summary_push` | When the summary also sends a push: `alerts` (default, only real IDS alerts), `activity` (also DoH/DoT alone) or `off`. |
+| Reports | `report_retention_days` | Days to keep reports. |
+| | `context_minutes` | DoH/DoT hits from the same device within this many minutes of its alerts are shown on its report. |
+| | `tracker_list` | Download a tracker list once a day to describe domains. Domains are only checked locally. |
+| | `tracker_list_url` | HTTPS URL of a list in Disconnect `services.json` format. |
+| Network | `lan_networks` | Your local networks (CIDR). Empty means all private address ranges. |
+| | `gateway_addresses` | Addresses of the gateway itself, so it is never reported as the device. The first is asked for site names. |
+| Log receiver | `listen_port` | TLS syslog port (default 6514). |
+| | `allowed_senders` | Sender IPs or networks to accept. Empty accepts any sender with a trusted client certificate. |
+| | `log_retention_days` | Days to keep stored logs. |
+| Encrypted DNS rules | `detect_rules` | Firewall rules that mark encrypted DNS: `id` (the rule id or uuid as it appears in filterlog), `kind` (`doh` or `dot`), `label`. |
+
+## Notifications
+
+A notification has one line per device: address and name, what was found, and the level (High, Medium, Low), such as
+`192.168.1.20 (iPhone): Poor Reputation IP, Medium`. Devices flagged for the same thing share a line. Every notification
+opens its own report; the notification of the day opens one report for the whole day, with every device in it.
+
+## Which site was it?
+
+Many alerts only name an address. When the gateway also sends its DNS log (Unbound with **Log Queries**, or dnsmasq),
+CrysLog knows which names the device just asked for, asks your gateway for their addresses, and shows the name that has the
+flagged address. If none matches, the report lists the last names as "not confirmed". Devices that use their own encrypted
+DNS stay unnamed. The names are asked at your own gateway only, and lookups are kept in memory for minutes, not saved.
 
 ## Reports
 
 CrysLog turns on **Show in sidebar** the first time it starts. If you turn it off later, it stays off. Open **CrysLog** in
-the sidebar, or tap a notification or the summary's report link.
+the sidebar, or tap a notification.
 
-- **Latest** shows the 5 newest reports in a table that stays at the top while you scroll. Click a date to show that
-  report below it. Each row has a PDF download.
+- **Latest** shows the 5 newest reports with their level. Click one to show it below the table. Each row has a PDF download.
 - **History** (top right) lists every report kept (`report_retention_days`). Click one to open it in a window with a
   Download PDF link and an X to close it.
 
 On first start CrysLog also reads the logs already stored in `/share/syslog` and writes a report for each earlier day
 with alerts ("Found in earlier logs"), without sending notifications.
-
-Home Assistant cannot link straight to one report inside an add-on page, so every link opens the newest report.
 
 ## Notes file
 
@@ -72,5 +88,6 @@ Home Assistant cannot link straight to one report inside an add-on page, so ever
 ## Security
 
 - TLS with client-certificate verification is always on; certificates never enter the image or the repository.
-- Reports are served only to the Supervisor's ingress proxy, so a Home Assistant login is required. Pages contain no scripts.
-- No ports are opened beyond the syslog listener. The only outbound request is the optional daily tracker-list download over HTTPS.
+- Reports are served only to the Supervisor's ingress proxy, so a Home Assistant login is required. The pages contain one small
+  script, which opens the report a link asked for; the Content-Security-Policy allows no other.
+- No ports are opened beyond the syslog listener. The only request to the internet is the optional daily tracker-list download over HTTPS.

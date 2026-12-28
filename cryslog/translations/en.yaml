@@ -1,43 +1,72 @@
 configuration:
-  listen_port:
-    name: Syslog TLS port
-  allowed_senders:
-    name: Allowed senders
-    description: Sender IPs or networks. Empty accepts any sender with a trusted client certificate.
-  lan_networks:
-    name: Local networks
-    description: CIDR list. Empty means all private address ranges.
-  gateway_addresses:
-    name: Gateway addresses
-    description: Addresses of the gateway itself, never reported as the device.
-  notify_service:
-    name: Notify service
-    description: Mobile app notify service, for example mobile_app_my_phone.
-  push_threshold:
-    name: Push threshold
-  quiet_hours:
-    name: Quiet hours after a push
-  summary_period:
-    name: Summary report
-    description: daily, or weekly on the summary weekday. A report is saved only when there was activity.
-  summary_weekday:
-    name: Summary weekday
-    description: Day of the weekly summary (used when Summary report is weekly).
-  summary_hour:
-    name: Summary hour
-  summary_push:
-    name: Summary push
-    description: alerts = only when there were real IDS alerts; activity = also for DoH/DoT alone; off = never.
-  log_retention_days:
-    name: Log retention (days)
-  report_retention_days:
-    name: Report retention (days)
-  context_minutes:
-    name: DoH/DoT context window (minutes)
+  notifications:
+    name: Notifications
+    fields:
+      notify_service:
+        name: Phone
+        description: "Notify service of the phone, such as mobile_app_my_phone. Empty: Home Assistant only."
+      one_per_day:
+        name: One Notification per Day
+        description: "One notification that updates itself without sound. Off: a new one for each busy period."
+      combine_minutes:
+        name: Combine Alerts (minutes)
+        description: "Alerts this close together go into one notification or update."
+      push_threshold:
+        name: Alerts Before Notifying
+        description: "How many alerts a device needs first. High severity always notifies right away."
+      quiet_hours:
+        name: Quiet Hours
+        description: "Hours before the same device or high severity alert can sound again."
+      show_site:
+        name: Show the Site
+        description: "Adds the site behind a flagged address, when the DNS log confirms it."
+  summary:
+    name: Summary
+    fields:
+      summary_period:
+        name: How Often
+        description: "Saved only when something happened."
+      summary_weekday:
+        name: Weekday
+        description: "For the weekly summary."
+      summary_hour:
+        name: Hour
+        description: "0 to 23, local time."
+      summary_push:
+        name: Notify
+        description: "alerts: only after real alerts. activity: also for encrypted DNS alone. off: never."
+  reports:
+    name: Reports
+    fields:
+      report_retention_days:
+        name: Keep Reports (days)
+      context_minutes:
+        name: Encrypted DNS Window (minutes)
+        description: "Reports show encrypted DNS from the same device this close to its alerts."
+      tracker_list:
+        name: Use Tracker List
+        description: "Downloads a list once a day to describe sites. Sites are only checked locally."
+      tracker_list_url:
+        name: Tracker List Address
+  network:
+    name: Network
+    fields:
+      lan_networks:
+        name: Local Networks
+        description: "Such as 192.168.1.0/24. Empty means all private addresses."
+      gateway_addresses:
+        name: Router Addresses
+        description: "Never reported as the device. The first one is also asked for site names."
+  log_receiver:
+    name: Log Receiver
+    fields:
+      listen_port:
+        name: Syslog Port (TLS)
+      allowed_senders:
+        name: Allowed Senders
+        description: "Empty accepts any sender with a trusted certificate."
+      log_retention_days:
+        name: Keep Logs (days)
   detect_rules:
-    name: Encrypted DNS detect rules
-    description: Firewall rule ids (as logged in filterlog) with kind doh or dot and a label.
-  tracker_list:
-    name: Use tracker list
-  tracker_list_url:
-    name: Tracker list URL
+    name: Encrypted DNS Rules
+    description: "Firewall rules that mark encrypted DNS: rule id, doh or dot, and a label."

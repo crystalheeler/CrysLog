@@ -8,6 +8,7 @@ Sources, in order:
 """
 import json
 import os
+import re
 import time
 import urllib.request
 
@@ -164,6 +165,61 @@ def explain_signature(sig, sid, notes):
             out.append(text)
             break
     return out
+
+
+SHORT = [  # (pattern, short name); \\1 is filled from the match
+    (r'Poor Reputation IP', 'Poor Reputation IP'),
+    (r'Spamhaus DROP Listed', 'Spamhaus Listed IP'),
+    (r'Dshield Block Listed', 'DShield Listed IP'),
+    (r'Known Compromised or Hostile Host', 'Known Compromised Host'),
+    (r'Known (?:Malicious )?Tor (?:Exit|Relay)', 'Tor Network Node'),
+    (r'DNS Query (?:for|to)(?: an?)? \*?(\.[a-z0-9-]+) (?:TLD|domain)', r'\1 Domain Lookup'),
+    (r'^ThreatFox Unknown malware botnet C2', 'Malware Server'),
+    (r'^ThreatFox (.+?) (?:botnet C2|payload delivery)', r'\1 Malware Server'),
+    (r'^URLhaus', 'Malware Download Site'),
+]
+VENDOR = re.compile(r'^(?:ET|ETPRO|GPL|SURICATA|SSLBL|ThreatFox|URLhaus|Feodo)[ :]+', re.I)
+FAMILY = re.compile(r'^(?:[A-Z][A-Z0-9]*(?:_[A-Z0-9]+)*) (?=\S)')
+LEVELS = {1: 'High', 2: 'Medium'}
+
+
+def short_signature(sig, limit=40):
+    """The part of a signature name that matters, for notifications and tables."""
+    for rx, text in SHORT:
+        m = re.search(rx, sig, re.I)
+        if m:
+            out = m.expand(text)
+            break
+    else:
+        out = VENDOR.sub('', sig)
+        if out != sig:
+            out = FAMILY.sub('', out)
+        out = re.sub(r'\s*\([^)]*\)|\s+group \d+$|\s+M\d+$', '', out).strip(' -') or sig
+    sure = re.search(r'confidence level: (\d+)%', sig)
+    if len(out) > limit:
+        out = out[:limit].rsplit(' ', 1)[0].rstrip(' -,') + '...'
+    if sure:
+        out += ' (%s%% sure)' % sure.group(1)
+    return out
+
+
+def level(severity):
+    """Suricata severity 1 is the most serious."""
+    try:
+        return LEVELS.get(int(severity), 'Low')
+    except (TypeError, ValueError):
+        return 'Low'
+
+
+def device_name(dev, leases, notes):
+    """Your note, else the DHCP name, else a likely device type, else ''."""
+    lease = leases.get(dev) or {}
+    note = notes.get('devices', {}).get(lease.get('mac', ''))
+    if note:
+        return note
+    if lease.get('name'):
+        return lease['name']
+    return 'likely ' + lease['hint'] if lease.get('hint') else ''
 
 
 def is_random_mac(mac):

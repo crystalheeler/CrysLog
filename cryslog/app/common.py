@@ -3,6 +3,7 @@ import ipaddress
 import json
 import os
 import time
+import urllib.request
 from datetime import datetime
 
 DATA = os.environ.get('SSM_DATA', '/data')
@@ -22,6 +23,9 @@ DEFAULTS = {
     'notify_service': '',
     'push_threshold': 5,
     'quiet_hours': 6,
+    'one_per_day': True,
+    'combine_minutes': 15,
+    'show_site': False,
     'summary_period': 'daily',
     'summary_weekday': 'monday',
     'summary_hour': 8,
@@ -39,11 +43,19 @@ def log(msg):
     print(time.strftime('%Y-%m-%d %H:%M:%S'), msg, flush=True)
 
 
+def flatten(saved):
+    """The Configuration tab has sections; the code uses plain option names."""
+    out = {}
+    for k, v in saved.items():
+        out.update(v if isinstance(v, dict) else {k: v})
+    return out
+
+
 def load_options():
     opts = dict(DEFAULTS)
     try:
         with open(OPTIONS) as f:
-            opts.update(json.load(f) or {})
+            opts.update(flatten(json.load(f) or {}))
     except (OSError, ValueError) as e:
         log('options not readable (%s), using defaults' % e)
     return opts
@@ -116,3 +128,16 @@ def write_json(path, obj):
     with open(tmp, 'w') as f:
         json.dump(obj, f)
     os.replace(tmp, path)
+
+
+def call(base, path, body=None, method=None):
+    """A request to the Supervisor or, through it, to Home Assistant."""
+    data = json.dumps(body).encode() if body is not None else None
+    req = urllib.request.Request(base + path, data=data, method=method, headers={
+        'Authorization': 'Bearer ' + os.environ.get('SUPERVISOR_TOKEN', ''), 'Content-Type': 'application/json'})
+    with urllib.request.urlopen(req, timeout=15) as r:
+        return json.loads(r.read().decode() or 'null')
+
+
+def supervisor(path, body=None, method=None):
+    return call('http://supervisor', path, body, method)

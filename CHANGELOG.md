@@ -1,5 +1,14 @@
 # Changelog
 
+## 1.3.0
+- Notifications: one per day that sounds once and then updates itself without sound (`one_per_day`, `combine_minutes`). High severity still gets its own right away.
+- Shorter text: device address and name, a short alert name and the level. Devices flagged for the same thing share a line.
+- Every notification opens its own report, in the browser and in the app.
+- Reports name the site behind a flagged address, using the gateway's DNS log. `show_site` adds it to notifications (off by default).
+- New report layout, on the page and in the PDF: centered logo, report facts, then compact tables with High/Medium/Low levels and the raw log last.
+- Configuration tab: options are grouped into sections. Existing settings move over at the first start.
+- Device names are remembered by MAC address, so they survive a new lease without a name.
+
 ## 1.2.6
 - New option `summary_period`: `daily` (default) or `weekly` on `summary_weekday`.
 - New option `summary_push`: `alerts` (default, only real IDS alerts), `activity` (also DoH/DoT alone) or `off`.
