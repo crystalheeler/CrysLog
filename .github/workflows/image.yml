@@ -1,0 +1,61 @@
+name: Image
+
+# A user's Raspberry Pi never builds CrysLog. Every version tag builds the
+# add-on here, once for each kind of computer on a machine of that kind, and
+# Home Assistant downloads the result (cryslog/config.yaml, image:).
+# Push the tag first, and the main branch and the store only once the image
+# can be downloaded without a login.
+on:
+  push:
+    tags: ["[0-9]+.[0-9]+.[0-9]+*"]
+
+permissions:
+  contents: read
+  packages: write
+
+env:
+  IMAGE: ghcr.io/crystalheeler/cryslog
+
+jobs:
+  build:
+    strategy:
+      matrix:
+        include:
+          - {arch: aarch64, runner: ubuntu-24.04-arm}
+          - {arch: amd64, runner: ubuntu-24.04}
+    runs-on: ${{ matrix.runner }}
+    env:
+      ARCH: ${{ matrix.arch }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: The tag must be the version in config.yaml, and the image name the same
+        run: |
+          grep -qxF "version: \"$GITHUB_REF_NAME\"" cryslog/config.yaml
+          grep -qxF "image: \"$IMAGE\"" cryslog/config.yaml
+      # The labels are the ones the Supervisor sets when it builds an add-on.
+      - name: Build
+        run: |
+          docker build --pull \
+            --label io.hass.version="$GITHUB_REF_NAME" --label io.hass.arch="$ARCH" --label io.hass.type=app \
+            --label org.opencontainers.image.source="https://github.com/$GITHUB_REPOSITORY" \
+            -t "$IMAGE:$GITHUB_REF_NAME-$ARCH" cryslog
+      - name: The programs must start, and the tests pass inside the image
+        run: |
+          docker run --rm "$IMAGE:$GITHUB_REF_NAME-$ARCH" sh -ec '
+            syslog-ng --version | head -1; python3 --version; test -x /run.sh; test -f /app/watcher.py'
+          docker run --rm -e PYTHONDONTWRITEBYTECODE=1 -v "$PWD:/src:ro" -w /src "$IMAGE:$GITHUB_REF_NAME-$ARCH" \
+            python3 -m unittest discover -s tests
+      - name: Push
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker push "$IMAGE:$GITHUB_REF_NAME-$ARCH"
+
+  join:
+    needs: build
+    runs-on: ubuntu-24.04
+    steps:
+      - name: One name for both
+        run: |
+          echo "${{ secrets.GITHUB_TOKEN }}" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker buildx imagetools create -t "$IMAGE:$GITHUB_REF_NAME" \
+            "$IMAGE:$GITHUB_REF_NAME-aarch64" "$IMAGE:$GITHUB_REF_NAME-amd64"
