@@ -14,6 +14,8 @@ See [cryslog/DOCS.md](cryslog/DOCS.md) for setup and options, and
 Install: add this repository (or a store repository that includes it) in Home Assistant under
 Settings > Add-ons > Add-on store > Repositories.
 
+Home Assistant downloads a finished package (aarch64 and amd64), built by GitHub for every version tag.
+
 Tests: `python3 -m unittest discover -s tests`
 
 Tracker descriptions use the Disconnect tracking protection list (CC BY-NC-SA 4.0, free for non-commercial use),

@@ -1,5 +1,9 @@
 # Changelog
 
+## 1.4.3
+- Installing and updating only download a finished package. Your Home Assistant computer no longer builds CrysLog itself.
+- High alerts go to the phone right away from 75% sure (was 100%).
+
 ## 1.4.2
 - New switch **Phone Notifications** (`phone_notifications`): off means nothing goes to the phone.
 - New switch **Daily Summary** (`daily_summary`): on, every alert goes into the summary and there are no separate alert reports. Off, there are separate reports and no summary.

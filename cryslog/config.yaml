@@ -1,8 +1,9 @@
 name: "CrysLog"
-version: "1.4.2"
+version: "1.4.3"
 slug: cryslog
 description: "CrysLog: TLS syslog receiver for gateways and firewalls, with Suricata alert pushes, a daily summary and detailed reports."
 url: "https://github.com/crystalheeler/CrysLog"
+image: "ghcr.io/crystalheeler/cryslog"
 arch:
   - aarch64
   - amd64

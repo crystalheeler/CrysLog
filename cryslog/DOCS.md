@@ -54,7 +54,7 @@ The Configuration tab groups the options into sections. Settings of 1.2.6 and ol
 
 ## Notifications
 
-The phone gets two things: the summary, and right away any **High** alert whose rule is sure. Sure means 100% where the rule gives
+The phone gets two things: the summary, and right away any **High** alert whose rule is sure. Sure means 75% or more where the rule gives
 a percentage, or else the confidence "High". Everything else is only in the reports and, with `daily_summary` off, in Home
 Assistant's notification list. With `daily_summary` on, a High alert that is sure sends a short message at once and its details
 come with the next summary.

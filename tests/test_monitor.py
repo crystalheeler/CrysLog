@@ -386,8 +386,8 @@ class MonitorTest(unittest.TestCase):
 
     def test_sure(self):
         c2 = 'ThreatFox botnet C2 traffic (ip:port - confidence level: %d%%)'
-        for want, sev, sig, meta in ((True, 1, c2 % 100, {}), (False, 1, c2 % 75, {}), (False, 1, c2 % 75, {'confidence': ['High']}),
-                                     (True, 1, 'x', {'confidence_level': ['100']}), (False, 1, 'x', {'confidence_level': ['90'], 'confidence': ['High']}),
+        for want, sev, sig, meta in ((True, 1, c2 % 100, {}), (True, 1, c2 % 75, {}), (False, 1, c2 % 74, {'confidence': ['High']}),
+                                     (True, 1, 'x', {'confidence_level': ['100']}), (True, 1, 'x', {'confidence_level': ['90']}), (False, 1, 'x', {'confidence_level': ['50'], 'confidence': ['High']}),
                                      (True, 1, 'x', {'confidence': ['High']}), (False, 1, 'x', {'confidence': ['Medium']}), (False, 1, 'x', {}),
                                      (False, 2, c2 % 100, {'confidence': ['High']}), (False, None, 'x', {'confidence': ['High']})):
             self.assertEqual(lookup.is_sure({'sev': sev, 'sig': sig, 'meta': meta}), want, (sev, sig, meta))

@@ -204,15 +204,18 @@ def short_signature(sig, limit=40):
     return out
 
 
+SURE = 75  # percent
+
+
 def is_sure(e):
-    """Whether an alert is severity 1 and its rule is sure: 100% where it gives a percentage, else 'High'."""
+    """Whether an alert is severity 1 and its rule is sure: SURE percent or more where it gives a percentage, else 'High'."""
     if str(e.get('sev')) != '1':
         return False
     m = e.get('meta') or {}
     given = [re.sub(r'\D', '', str(x)) for x in m.get('confidence_level') or []] + re.findall(r'confidence level: (\d+)%', e.get('sig') or '')
     given = [int(x) for x in given if x]
     if given:
-        return min(given) >= 100
+        return min(given) >= SURE
     return 'high' in [str(x).lower() for x in m.get('confidence') or []]
 
 
