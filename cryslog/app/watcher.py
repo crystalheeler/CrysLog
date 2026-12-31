@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Watches the logs that senders deliver and turns them into Home Assistant notifications.
 
-- Suricata EVE alerts (suricata.log): a device that reaches push_threshold flagged attempts goes into
-  the notification. With one_per_day there is one notification per day: it sounds once and then updates
-  itself without sound. Without it, devices within combine_minutes share a notification, followed by
-  quiet_hours of silence for those devices. Severity 1 always gets its own notification right away.
-  Every notification links to its own report. One summary each day (or week, summary_period).
+- Suricata EVE alerts (suricata.log). With daily_summary every alert goes into one summary each day (or
+  week, summary_period) and there are no separate alert reports. Without it, a device that reaches
+  push_threshold flagged attempts goes into the notification. With one_per_day there is one per day that
+  updates itself. Otherwise devices within combine_minutes share one, followed by quiet_hours of silence
+  for those devices. Severity 1 gets its own right away. Each of these links to its own report.
+- The phone only gets the summary and, right away, severity 1 alerts whose rule is sure (lookup.is_sure).
+  phone_notifications turns the phone off. Home Assistant's own notification list is not affected.
 - The gateway's DNS log (unbound.log or dnsmasq.log): the name behind a flagged address (names.py)
   and which sites each device looked up (activity.py).
 - pf filterlog lines whose rule id is listed in detect_rules: counted as DoH / DoT
@@ -13,7 +15,7 @@
   device near the time of an alert.
 - DHCP logs (ISC dhcpd, Kea, dnsmasq): device names and MAC addresses for the reports.
 A summary section only appears when it has entries; nothing at all is saved or sent on a quiet day.
-The summary push follows summary_push (alerts / activity / off).
+The summary notification follows summary_push (alerts / activity / off).
 """
 import glob
 import gzip
@@ -86,15 +88,16 @@ class Watcher:
         self.urgent = []   # (time, device, rule) of severity 1 alerts to send
 
     # ---------- notifications ----------
-    def push(self, title, lines, tag, name=None, quiet=False, high=False):
-        """Sends lines to the phone and to Home Assistant's notification list, linked to report name."""
-        target = (self.opts.get('notify_service') or '').strip()
-        link = self.panel_path + ('/r/' + name if name else '') if self.panel_path else ''
+    def push(self, title, lines, tag, name=None, quiet=False, high=False, phone=False):
+        """Puts lines in Home Assistant's notification list and, with phone, sends them to the phone.
+        Both link to report name, when there is one."""
+        target = (self.opts.get('notify_service') or '').strip() if phone and self.opts.get('phone_notifications', True) else ''
+        link = self.panel_path + '/r/' + name if self.panel_path and name else ''
         data = {'tag': tag, 'group': 'network-security', 'channel': 'Network security'}
+        if self.panel_path:  # a tap opens Home Assistant's notifications panel (see server.py)
+            data.update(url=self.panel_path + '/notifications', clickAction=self.panel_path + '/notifications')
         if link:
-            # A tap opens Home Assistant's notifications panel (see server.py); the button opens the report.
-            tap = self.panel_path + '/notifications'
-            data.update(url=tap, clickAction=tap, actions=[{'action': 'URI', 'title': 'Open full report', 'uri': link}])
+            data['actions'] = [{'action': 'URI', 'title': 'Open full report', 'uri': link}]
         if quiet:
             data.update(alert_once=True, channel='Network security updates', importance='low', push={'interruption-level': 'passive'})
         if high:
@@ -105,7 +108,7 @@ class Watcher:
                 'title': title, 'notification_id': tag, 'message': panel + ('\n\n[Open full report](%s)' % link if link else '')})
             if target:
                 call(API, '/services/notify/' + target, {'title': title, 'message': '\n'.join(lines), 'data': data})
-            log('PUSH%s %s | %s | %s' % (' (quiet)' if quiet else '', title, '; '.join(lines), link))
+            log('PUSH%s%s %s | %s | %s' % (' to the phone' if target else '', ' (quiet)' if quiet else '', title, '; '.join(lines), link))
         except Exception as e:
             log('PUSH FAILED %s: %s' % (title, e))
 
@@ -137,6 +140,9 @@ class Watcher:
 
     def events_of(self, devs, since):
         return [e for e in self.st['events'] if e['ts'] >= since and (devs is None or e['dev'] in devs)]
+
+    def summary_on(self):
+        return bool(self.opts.get('daily_summary', True))
 
     def combine_seconds(self):
         return int(self.opts.get('combine_minutes', 15)) * 60
@@ -175,8 +181,18 @@ class Watcher:
             self.urgent.remove(item)
             _t0, dev, sid = item
             evs = [e for e in self.events_of([dev], now - 86400) if e['sid'] == sid]
-            name = self.write_report('high-' + dev, 'High severity alert', evs, now)
-            self.push('High severity alert', self.lines_for(evs), 'ids-high-%s-%s' % (dev, sid), name, high=True)
+            sure, lines, name = any(lookup.is_sure(e) for e in evs), self.lines_for(evs), None
+            if not self.summary_on():
+                name = self.write_report('high-' + dev, 'High severity alert', evs, now)
+            elif sure:
+                lines.append('Full details come with the next %s summary.' % ('weekly' if self.opts.get('summary_period') == 'weekly' else 'daily'))
+            else:
+                log('high, but the rule is not sure; kept for the summary: %s' % '; '.join(lines))
+                continue
+            self.push('High severity alert', lines, 'ids-high-%s-%s' % (dev, sid), name, high=True, phone=sure)
+        if self.summary_on():  # nothing may be left over for when it is turned off
+            self.st.update(today={}, pending={})
+            return
         if self.waiting:
             return
         t = self.today(now)
@@ -344,7 +360,10 @@ class Watcher:
             if now - seen.get(sid, 0) >= int(self.opts.get('quiet_hours', 6)) * 3600:
                 seen[sid] = now
                 self.urgent.append((now, dev, sid))
-        self.due_device(dev, d, now)
+        if self.summary_on():
+            d.update(since=0, since_ts=0)
+        else:
+            self.due_device(dev, d, now)
 
     # ---------- filterlog (DoH / DoT detect rules) ----------
     def on_filterlog(self, line, path, off, now=None):
@@ -472,18 +491,26 @@ class Watcher:
         now = now or time.time()
         lt = time.localtime(now)
         today = time.strftime('%Y-%m-%d', lt)
+        if 'summary_from' not in self.st:  # first start: the first summary covers the time from here
+            self.st['summary_from'] = now
+            if lt.tm_hour >= int(self.opts.get('summary_hour', 8)):
+                self.st['summary_date'] = today
+        if not self.summary_on():
+            # Alerts get their own reports. When it is turned on again, the summary starts about there;
+            # moved once an hour only, because each change is saved to disk.
+            if now - self.st['summary_from'] >= 3600:
+                self.st.update(summary_from=now, detect={})
+                for d in self.st['dev'].values():
+                    d['day'] = 0
+            return
         if lt.tm_hour < int(self.opts.get('summary_hour', 8)) or self.st.get('summary_date') == today:
             return
         weekly = self.opts.get('summary_period') == 'weekly'
         if weekly and time.strftime('%A', lt).lower() != (self.opts.get('summary_weekday') or 'monday'):
             return
         period = 'Weekly' if weekly else 'Daily'
-        first = 'summary_date' not in self.st
         self.st['summary_date'] = today
-        since = self.st.get('summary_from') or (now - 86400)
-        if first:
-            self.st['summary_from'] = now
-            return
+        since = self.st['summary_from'] or (now - 86400)
         alerted = any(d.get('day') for d in self.st['dev'].values())
         evs = [e for e in self.st['events'] if e['ts'] >= since] if alerted else []
         det = [d for d in self.st['detect_events'] if since <= d.get('ts', 0) <= now]
@@ -496,7 +523,7 @@ class Watcher:
         mode = self.opts.get('summary_push') or 'alerts'
         if (mode == 'alerts' and evs) or (mode == 'activity' and lines):
             n = len({e['dev'] for e in evs})
-            self.push('%s network summary%s' % (period, ': %d device%s' % (n, '' if n == 1 else 's') if n else ''), lines, 'ids-summary', name, quiet=True)
+            self.push('%s network summary%s' % (period, ': %d device%s' % (n, '' if n == 1 else 's') if n else ''), lines, 'ids-summary', name, quiet=True, phone=True)
         self.st['detect'] = {}
         self.st['summary_from'] = now
         for d in self.st['dev'].values():
@@ -641,7 +668,7 @@ def main():
     except Exception as e:
         log('earlier logs check failed: %s' % e)
     log('watcher started; notify service %s; LAN %s; gateways %s; detect rules %d; reports at %s' % (
-        opts.get('notify_service') or '(none, HA notifications only)',
+        (opts.get('notify_service') if opts.get('phone_notifications', True) else '') or '(none, HA notifications only)',
         ', '.join(opts.get('lan_networks') or []) or 'private ranges', ', '.join(opts.get('gateway_addresses') or []) or 'none',
         len(w.rules), w.panel_path or 'not linked'))
     w.start_activity()

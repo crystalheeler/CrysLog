@@ -20,6 +20,8 @@ DEFAULTS = {
     'allowed_senders': [],
     'lan_networks': [],
     'gateway_addresses': [],
+    'phone_notifications': True,
+    'daily_summary': True,
     'notify_service': '',
     'push_threshold': 5,
     'quiet_hours': 6,

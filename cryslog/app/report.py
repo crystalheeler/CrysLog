@@ -319,7 +319,7 @@ def summary_of(name, m):
     kind = (m.get('kind') or name[16:-5]).split('-')[0]
     if kind == 'summary' and (d.get('title') or '').startswith('Weekly'):
         kind = 'summary-weekly'
-    title = KIND_TITLES.get(kind, 'Device alert')
+    title = KIND_TITLES.get(kind, 'Alerts')  # before 1.3.0 there was one per device
     if kind == 'day':
         title = 'Alerts'
     if not d:

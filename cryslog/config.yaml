@@ -1,5 +1,5 @@
 name: "CrysLog"
-version: "1.4.1"
+version: "1.4.2"
 slug: cryslog
 description: "CrysLog: TLS syslog receiver for gateways and firewalls, with Suricata alert pushes, a daily summary and detailed reports."
 url: "https://github.com/crystalheeler/CrysLog"
@@ -22,6 +22,9 @@ map:
 # Each group is a section of the Configuration tab, shown in the order of schema.
 # app/migrate.py moves the settings of 1.2.6 and older into them once.
 options:
+  switches:
+    phone_notifications: true
+    daily_summary: true
   notifications:
     one_per_day: true
     combine_minutes: 15
@@ -50,6 +53,9 @@ options:
     log_retention_days: 90
   detect_rules: []
 schema:
+  switches:
+    phone_notifications: bool
+    daily_summary: bool
   notifications:
     notify_service: str?
     one_per_day: bool

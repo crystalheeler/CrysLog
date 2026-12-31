@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.4.2
+- New switch **Phone Notifications** (`phone_notifications`): off means nothing goes to the phone.
+- New switch **Daily Summary** (`daily_summary`): on, every alert goes into the summary and there are no separate alert reports. Off, there are separate reports and no summary.
+- Only High alerts whose rule is sure (100%, or confidence "High" when it gives no percentage) go to the phone right away. The summary still does too.
+- Reports from before 1.3.0 are listed as **Alerts** instead of "Device alert".
+- The first summary after a new install covers the time since the install instead of being skipped.
+
 ## 1.4.1
 - Reports: the MAC address is in **What happened**, and the separate Devices table is gone.
 - Reports: **Rules** shows the level and the devices instead of the rule number and update date. The rule number is still in the raw log.

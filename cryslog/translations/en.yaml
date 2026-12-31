@@ -1,4 +1,13 @@
 configuration:
+  switches:
+    name: On and Off
+    fields:
+      phone_notifications:
+        name: Phone Notifications
+        description: "Off: nothing goes to the phone, the summary included. Home Assistant still lists them."
+      daily_summary:
+        name: Daily Summary
+        description: "On: every alert goes into the summary, with no separate alert reports. Off: separate reports, no summary."
   notifications:
     name: Notifications
     fields:
@@ -7,16 +16,16 @@ configuration:
         description: "Notify service of the phone, such as mobile_app_my_phone. Empty: Home Assistant only."
       one_per_day:
         name: One Notification per Day
-        description: "One notification that updates itself without sound. Off: a new one for each busy period."
+        description: "Only with the summary off: one that updates itself, or a new one for each busy period."
       combine_minutes:
         name: Combine Alerts (minutes)
-        description: "Alerts this close together go into one notification or update."
+        description: "Only with the summary off: alerts this close together share a notification."
       push_threshold:
         name: Alerts Before Notifying
-        description: "How many alerts a device needs first. High severity always notifies right away."
+        description: "Only with the summary off: how many alerts a device needs first. High does not wait."
       quiet_hours:
         name: Quiet Hours
-        description: "Hours before the same device or high severity alert can sound again."
+        description: "Hours before the same High alert on a device can notify again."
   summary:
     name: Summary
     fields:

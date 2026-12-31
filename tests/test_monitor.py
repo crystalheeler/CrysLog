@@ -77,7 +77,7 @@ class MonitorTest(unittest.TestCase):
         with open(os.path.join(os.environ['SSM_DATA'], 'trackers.json'), 'w') as f:
             json.dump({'domains': lookup.parse_disconnect({'categories': {'Advertising': [
                 {'Example Ads': {'https://example-ads.cc': ['example-ads.cc']}}]}})}, f)
-        cls.w = watcher.Watcher(OPTS)
+        cls.w = watcher.Watcher(dict(OPTS, daily_summary=False))
         cls.pushes = []
         cls.w.push = lambda *a, **k: cls.pushes.append((a, k))
         cls.w.panel_path = '/app/abc_cryslog'
@@ -88,6 +88,8 @@ class MonitorTest(unittest.TestCase):
         cls.w.st['summary_date'] = '2030-01-01'
         cls.w.st['summary_from'] = time.mktime(time.strptime(DAY + ' 00:00', '%Y-%m-%d %H:%M'))
         cls.w.step(now=time.mktime(time.strptime(DAY + ' 07:00', '%Y-%m-%d %H:%M')))
+        cls.w.st['summary_from'] = time.mktime(time.strptime(DAY + ' 00:00', '%Y-%m-%d %H:%M'))  # as if the summary had been on
+        cls.w.st['dev']['192.168.50.30']['day'] = 8
 
     def test_alerts_counted_and_device_push(self):
         self.assertEqual(self.w.st['dev']['192.168.50.30']['total'], 8)
@@ -103,6 +105,8 @@ class MonitorTest(unittest.TestCase):
         self.assertEqual(len(self.w.st['detect_events']), 2)
 
     def test_summary_and_report(self):
+        self.w.opts['daily_summary'] = True
+        self.addCleanup(self.w.opts.update, daily_summary=False)
         self.w.summary(now=time.mktime(time.strptime(DAY + ' 08:01', '%Y-%m-%d %H:%M')))
         a, k = [p for p in self.pushes if p[0][2] == 'ids-summary'][-1]
         self.assertEqual(a[0], 'Daily network summary: 1 device')
@@ -238,7 +242,7 @@ class MonitorTest(unittest.TestCase):
         html = report.body(old)
         self.assertIn('<h2>What happened</h2>', html)
         self.assertNotIn('old layout', html)
-        self.assertEqual(report.summary_of(old, report.meta(old))[1], 'Device alert')
+        self.assertEqual(report.summary_of(old, report.meta(old))[1], 'Alerts')
         self.assertEqual(report.body(gone), '<p>alerts no longer known</p>')  # kept as it was
         ancient = '20200101-000000-device-192.168.50.30.html'
         with open(os.path.join(rdir, ancient[:-5] + '.json'), 'w') as f:
@@ -316,7 +320,7 @@ class MonitorTest(unittest.TestCase):
 
     # ---------- notifications ----------
     def live(self, **opts):
-        w = watcher.Watcher(dict(OPTS, **opts))
+        w = watcher.Watcher(dict(OPTS, **dict({'daily_summary': False}, **opts)))
         w.st.update(events=[], dev={}, leases={'192.168.50.60': {'name': 'Tablet', 'mac': '00:11:22:33:44:55'}}, today={}, pending={})
         w.panel_path, w.sent = '/app/abc_cryslog', []
         w.t0 = time.mktime(time.strptime('2030-03-05 10:00', '%Y-%m-%d %H:%M'))
@@ -329,14 +333,17 @@ class MonitorTest(unittest.TestCase):
         for n in set(report.list_reports()) - before:
             os.remove(os.path.join(common.REPORTS, n[:-5] + '.json'))
 
-    def alert(self, w, dev, at, n=1, sev=2, other='198.51.100.7', sig='ET CINS Active Threat Intelligence Poor Reputation IP group 183'):
+    def alert(self, w, dev, at, n=1, sev=2, other='198.51.100.7', sig='ET CINS Active Threat Intelligence Poor Reputation IP group 183', **meta):
         for _ in range(n):
             e = {'timestamp': time.strftime('%Y-%m-%dT%H:%M:%S.000000+0000', time.gmtime(w.t0 + at)), 'src_ip': dev, 'dest_ip': other, 'dest_port': 443,
-                 'alert': {'signature_id': 1000 + sev, 'signature': sig, 'severity': sev}, 'flow': {'src_ip': dev}}
+                 'alert': {'signature_id': 1000 + sev, 'signature': sig, 'severity': sev, 'metadata': meta}, 'flow': {'src_ip': dev}}
             w.handle_alert(e, '/nonexistent', 0, w.t0 + at)
 
     def phone(self, w):
         return [b for p, b in w.sent if '/notify/' in p]
+
+    def listed(self, w):
+        return [b for p, b in w.sent if 'persistent' in p]
 
     def test_one_notification_per_day(self):
         w = self.live(notify_service='phone')
@@ -344,67 +351,133 @@ class MonitorTest(unittest.TestCase):
         w.flush(w.t0 + 1)
         self.assertEqual(w.sent, [])  # waits a moment for the DNS log
         w.flush(w.t0 + 10)
-        first, = self.phone(w)
+        first, = self.listed(w)
         self.assertEqual(first['title'], 'Network alerts today: 1 device')
-        self.assertEqual(first['message'], '192.168.50.60 (Tablet): Poor Reputation IP, Medium')
-        self.assertNotIn('alert_once', first['data'])
-        self.assertEqual(first['data']['clickAction'], '/app/abc_cryslog/notifications')  # a tap opens Home Assistant's list
-        link = first['data']['actions'][0]['uri']
+        self.assertTrue(first['message'].startswith('192.168.50.60 (Tablet): Poor Reputation IP, Medium\n'))
+        link = re.search(r'\[Open full report\]\((.*)\)', first['message']).group(1)
         self.assertRegex(link, r'^/app/abc_cryslog/r/\d{8}-\d{6}-day\.html$')
         self.assertIn(link[len('/app/abc_cryslog/r/'):], report.list_reports())
-        self.assertIn('[Open full report](%s)' % link, [b for p, b in w.sent if 'persistent' in p][0]['message'])
-        # a second device: the same notification, same report, no sound, and the shared address is one line
+        # a second device: the same notification, same report, and the shared address is one line
         self.alert(w, '192.168.50.61', 60, 5)
         w.flush(w.t0 + 70)
-        self.assertEqual(len(self.phone(w)), 1)  # combine_minutes
+        self.assertEqual(len(self.listed(w)), 1)  # combine_minutes
         w.flush(w.t0 + 16 * 60)
-        second = self.phone(w)[1]
+        second = self.listed(w)[1]
         self.assertEqual(second['title'], 'Network alerts today: 2 devices')
-        self.assertEqual(second['message'], '192.168.50.60 (Tablet), 192.168.50.61: Poor Reputation IP, Medium')
-        self.assertTrue(second['data']['alert_once'])
-        self.assertEqual((second['data']['tag'], second['data']['actions'][0]['uri']), (first['data']['tag'], link))
-        html = report.body(link.rsplit('/', 1)[1])
-        self.assertIn('192.168.50.61', html)
-        # more of the same changes nothing worth sending; the next day starts anew, with sound
+        self.assertIn('192.168.50.60 (Tablet), 192.168.50.61: Poor Reputation IP, Medium', second['message'])
+        self.assertIn(link, second['message'])
+        self.assertEqual(second['notification_id'], first['notification_id'])
+        self.assertIn('192.168.50.61', report.body(link.rsplit('/', 1)[1]))
+        # more of the same changes nothing worth sending; the next day starts anew
         self.alert(w, '192.168.50.60', 3600, 3)
         w.flush(w.t0 + 3700)
-        self.assertEqual(len(self.phone(w)), 2)
+        self.assertEqual(len(self.listed(w)), 2)
         self.alert(w, '192.168.50.60', 86400, 5)
         w.flush(w.t0 + 86400 + 10)
-        self.assertNotIn('alert_once', self.phone(w)[2]['data'])
-        self.assertNotEqual(self.phone(w)[2]['data']['actions'][0]['uri'], link)
+        self.assertNotIn(link, self.listed(w)[2]['message'])
+        self.assertEqual(self.phone(w), [])  # Medium never goes to the phone
 
     def test_notification_due_at_midnight_is_not_lost(self):
-        w = self.live(notify_service='phone')
+        w = self.live()
         late = 14 * 3600 - 2  # 23:59:58
         self.alert(w, '192.168.50.60', late, 5)
         w.flush(w.t0 + late + 10)
-        self.assertEqual(self.phone(w)[0]['message'], '192.168.50.60 (Tablet): Poor Reputation IP, Medium')
+        self.assertIn('192.168.50.60 (Tablet): Poor Reputation IP, Medium', self.listed(w)[0]['message'])
+
+    def test_sure(self):
+        c2 = 'ThreatFox botnet C2 traffic (ip:port - confidence level: %d%%)'
+        for want, sev, sig, meta in ((True, 1, c2 % 100, {}), (False, 1, c2 % 75, {}), (False, 1, c2 % 75, {'confidence': ['High']}),
+                                     (True, 1, 'x', {'confidence_level': ['100']}), (False, 1, 'x', {'confidence_level': ['90'], 'confidence': ['High']}),
+                                     (True, 1, 'x', {'confidence': ['High']}), (False, 1, 'x', {'confidence': ['Medium']}), (False, 1, 'x', {}),
+                                     (False, 2, c2 % 100, {'confidence': ['High']}), (False, None, 'x', {'confidence': ['High']})):
+            self.assertEqual(lookup.is_sure({'sev': sev, 'sig': sig, 'meta': meta}), want, (sev, sig, meta))
 
     def test_high_severity_goes_out_alone(self):
         w = self.live(notify_service='phone')
-        self.alert(w, '192.168.50.60', 0, sev=1, sig='ThreatFox Unknown malware botnet C2 traffic (ip:port - confidence level: 50%)')
+        self.alert(w, '192.168.50.60', 0, sev=1, sig='ThreatFox Unknown malware botnet C2 traffic (ip:port - confidence level: 100%)')
         w.flush(w.t0 + 10)
         p, = self.phone(w)
-        self.assertEqual((p['title'], p['message']), ('High severity alert', '192.168.50.60 (Tablet): Malware Server (50% sure), High'))
+        self.assertEqual((p['title'], p['message']), ('High severity alert', '192.168.50.60 (Tablet): Malware Server (100% sure), High'))
+        self.assertEqual(p['data']['clickAction'], '/app/abc_cryslog/notifications')  # a tap opens Home Assistant's list
         self.assertIn('-high-192.168.50.60.html', p['data']['actions'][0]['uri'])
-        self.alert(w, '192.168.50.60', 60, sev=1)
+        self.alert(w, '192.168.50.60', 60, sev=1, confidence=['High'])
         w.flush(w.t0 + 70)
         self.assertEqual(len(self.phone(w)), 1)  # quiet_hours for the same rule and device
 
+    def test_high_but_not_sure_stays_off_the_phone(self):
+        w = self.live(notify_service='phone')
+        self.alert(w, '192.168.50.60', 0, sev=1, sig='ThreatFox Unknown malware botnet C2 traffic (ip:port - confidence level: 50%)')
+        w.flush(w.t0 + 10)
+        self.assertEqual((len(self.phone(w)), len(self.listed(w))), (0, 1))
+
+    def test_phone_switch(self):
+        for on in (True, False):
+            w = self.live(notify_service='phone', phone_notifications=on, daily_summary=on)
+            self.alert(w, '192.168.50.60', 0, sev=1, confidence=['High'])
+            w.flush(w.t0 + 10)
+            w.push('Daily network summary', ['x'], 'ids-summary', quiet=True, phone=True)
+            self.assertEqual((len(self.phone(w)), len(self.listed(w))), (2 if on else 0, 2))
+
+    def test_everything_goes_into_the_summary(self):
+        w = self.live(notify_service='phone', daily_summary=True)
+        w.st.update(summary_date='2030-03-05', summary_from=w.t0, detect_events=[])
+        before = set(report.list_reports())
+        self.alert(w, '192.168.50.60', 0, 9)
+        self.alert(w, '192.168.50.61', 5, sev=1)  # not sure
+        self.alert(w, '192.168.50.62', 5, sev=1, confidence=['High'])
+        for at in (20, 3000, 7000):
+            w.flush(w.t0 + at)
+        self.assertEqual(set(report.list_reports()), before)  # no separate reports
+        p, = self.phone(w)
+        self.assertEqual(p['message'], '192.168.50.62: Poor Reputation IP, High\nFull details come with the next daily summary.')
+        self.assertNotIn('actions', p['data'])
+        self.assertEqual(p['data']['clickAction'], '/app/abc_cryslog/notifications')
+        self.assertEqual(len(self.listed(w)), 1)
+        w.summary(w.t0 + 22 * 3600 + 60)
+        name, = set(report.list_reports()) - before
+        for d in ('60', '61', '62'):
+            self.assertIn('192.168.50.' + d, report.body(name))
+        self.assertEqual(self.phone(w)[1]['title'], 'Daily network summary: 3 devices')
+        self.assertIn(name, self.phone(w)[1]['data']['actions'][0]['uri'])
+
+    def test_summary_off_and_on_again(self):
+        w = self.live(daily_summary=False)
+        w.st.update(summary_date='2030-03-04', summary_from=w.t0, detect_events=[])
+        before = set(report.list_reports())
+        self.alert(w, '192.168.50.60', 0, 1)
+        w.summary(w.t0 + 60)
+        self.assertEqual(w.st['summary_from'], w.t0)  # not written every few seconds
+        w.summary(w.t0 + 26 * 3600)
+        self.assertEqual((set(report.list_reports()), w.sent, w.st['summary_from']), (before, [], w.t0 + 26 * 3600))
+        w.opts['daily_summary'] = True
+        w.summary(w.t0 + 26 * 3600 + 60)
+        self.assertEqual(w.sent, [])  # the old alert had its turn
+
+    def test_first_summary_covers_the_first_day(self):
+        w = self.live(daily_summary=True)
+        for k in ('summary_date', 'summary_from'):
+            w.st.pop(k, None)
+        w.st['detect_events'] = []
+        w.summary(w.t0)
+        self.alert(w, '192.168.50.60', 60, 1)
+        w.summary(w.t0 + 3600)
+        self.assertEqual(w.sent, [])
+        w.summary(w.t0 + 22 * 3600 + 60)
+        self.assertEqual(len(self.listed(w)), 1)
+
     def test_combined_window(self):
-        w = self.live(notify_service='phone', one_per_day=False)
+        w = self.live(one_per_day=False)
         self.alert(w, '192.168.50.60', 0, 5)
         self.alert(w, '192.168.50.61', 720, 5, other='198.51.100.8')
         w.flush(w.t0 + 730)
         self.assertEqual(w.sent, [])
         w.flush(w.t0 + 901)
-        p, = self.phone(w)
+        p, = self.listed(w)
         self.assertEqual(p['title'], 'Network alerts: 2 devices')
-        self.assertEqual(len(p['message'].split('\n')), 2)
+        self.assertEqual(p['message'].count('\n- ') + 1, 2)
         self.alert(w, '192.168.50.60', 1000, 9)
         w.flush(w.t0 + 3000)
-        self.assertEqual(len(self.phone(w)), 1)  # quiet_hours
+        self.assertEqual(len(self.listed(w)), 1)  # quiet_hours
 
     # ---------- names ----------
     def test_site_behind_an_address(self):

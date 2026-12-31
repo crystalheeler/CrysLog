@@ -27,15 +27,17 @@ The Configuration tab groups the options into sections. Settings of 1.2.6 and ol
 
 | Section | Option | Meaning |
 |---|---|---|
+| On and off | `phone_notifications` | Off: nothing goes to the phone, the summary included. Home Assistant's notification list and the reports carry on (default on). |
+| | `daily_summary` | On (default): every alert goes into the summary and there are no separate alert reports. Off: separate alert reports and no summary. |
 | Notifications | `notify_service` | Mobile app notify service, e.g. `mobile_app_my_phone`. Empty: Home Assistant notifications only. |
-| | `one_per_day` | One notification per day that sounds once and then updates itself without sound (default on). Off: a new notification for each busy period. |
-| | `combine_minutes` | Alerts within this many minutes go into one notification or update (default 15). |
-| | `push_threshold` | Alerts a device needs before it is included (default 5). High severity does not wait for this. |
+| | `one_per_day` | With `daily_summary` off: one notification per day that sounds once and then updates itself without sound (default on). Off: a new notification for each busy period. |
+| | `combine_minutes` | With `daily_summary` off: alerts within this many minutes go into one notification or update (default 15). |
+| | `push_threshold` | With `daily_summary` off: alerts a device needs before it is included (default 5). High severity does not wait for this. |
 | | `quiet_hours` | Hours before the same high severity rule on the same device can notify again. With `one_per_day` off, also the silence per device. |
 | Summary | `summary_period` | `daily` (default) or `weekly`. A report is saved when there was activity (IDS alerts or DoH/DoT); nothing on a quiet day or week. |
 | | `summary_weekday` | Day of the weekly summary (default `monday`). |
 | | `summary_hour` | Local hour of the summary. |
-| | `summary_push` | When the summary also sends a push: `alerts` (default, only real IDS alerts), `activity` (also DoH/DoT alone) or `off`. |
+| | `summary_push` | When the summary also sends a notification: `alerts` (default, only real IDS alerts), `activity` (also DoH/DoT alone) or `off`. |
 | Reports | `report_retention_days` | Days to keep reports. |
 | | `context_minutes` | DoH/DoT hits from the same device within this many minutes of its alerts are shown on its report. |
 | | `tracker_list` | Download a tracker list once a day to describe domains. Domains are only checked locally. |
@@ -52,11 +54,16 @@ The Configuration tab groups the options into sections. Settings of 1.2.6 and ol
 
 ## Notifications
 
+The phone gets two things: the summary, and right away any **High** alert whose rule is sure. Sure means 100% where the rule gives
+a percentage, or else the confidence "High". Everything else is only in the reports and, with `daily_summary` off, in Home
+Assistant's notification list. With `daily_summary` on, a High alert that is sure sends a short message at once and its details
+come with the next summary.
+
 A notification has one line per device: address and name, what was found, and the level (High, Medium, Low), such as
 `192.168.1.20 (iPhone): Poor Reputation IP, Medium, app: YouTube`. Devices flagged for the same thing share a line.
 
 Tapping it on the phone opens Home Assistant's notifications panel. There, and on the **Open full report** button of the phone
-notification, a link opens its own report; the one of the day covers the whole day, with every device in it.
+notification, a link opens the report, when the notification has one.
 
 ## Which site was it?
 
